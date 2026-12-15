@@ -1,0 +1,79 @@
+# Proposed configuration schema. No runtime consumes this file yet.
+# Replace null fields after choosing models. Never substitute reference text for predictions.
+# Settings must be checked against each model's supported interface.
+models:
+  - name: model_1
+    model_id: null
+    revision: null
+    architecture: null
+    source_language: null
+    target_language: null
+    prompt_template: "Translate the following English text into fluent Lithuanian. Return only the translation.\n\n{source}"
+    device: cuda
+    dtype: auto
+    quantization: none
+    batch_size: 1
+    max_input_tokens: 512
+    max_new_tokens: 128
+    do_sample: false
+    num_beams: 1
+    temperature: null
+    top_p: null
+    seed: 42
+
+  - name: model_2
+    model_id: null
+    revision: null
+    architecture: null
+    source_language: null
+    target_language: null
+    prompt_template: "Translate the following English text into fluent Lithuanian. Return only the translation.\n\n{source}"
+    device: cuda
+    dtype: auto
+    quantization: none
+    batch_size: 1
+    max_input_tokens: 512
+    max_new_tokens: 128
+    do_sample: false
+    num_beams: 1
+    temperature: null
+    top_p: null
+    seed: 42
+
+  - name: model_3
+    model_id: null
+    revision: null
+    architecture: null
+    source_language: null
+    target_language: null
+    prompt_template: "Translate the following English text into fluent Lithuanian. Return only the translation.\n\n{source}"
+    device: cuda
+    dtype: auto
+    quantization: none
+    batch_size: 1
+    max_input_tokens: 512
+    max_new_tokens: 128
+    do_sample: false
+    num_beams: 1
+    temperature: null
+    top_p: null
+    seed: 42
+
+  - name: model_4
+    model_id: null
+    revision: null
+    architecture: null
+    source_language: null
+    target_language: null
+    prompt_template: "Translate the following English text into fluent Lithuanian. Return only the translation.\n\n{source}"
+    device: cuda
+    dtype: auto
+    quantization: none
+    batch_size: 1
+    max_input_tokens: 512
+    max_new_tokens: 128
+    do_sample: false
+    num_beams: 1
+    temperature: null
+    top_p: null
+    seed: 42

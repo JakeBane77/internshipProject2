@@ -1,0 +1,6 @@
+# Used when the model configuration loader is implemented.
+PyYAML>=6.0,<7.0
+
+# Add and pin the inference runtime after the four models are selected.
+# Install a CUDA-enabled PyTorch build appropriate for the local GPU.
+# Add COMET dependencies when evaluation is implemented.

@@ -1,0 +1,11 @@
+id,category,source,reference
+001,greeting,Good morning! How are you today?,Labas rytas! Kaip šiandien sekasi?
+002,polite_request,"Could you tell me where the nearest bus stop is?","Gal galėtumėte pasakyti, kur yra artimiausia autobusų stotelė?"
+003,ongoing_action,I have been learning English for three years.,Anglų kalbos mokausi jau trejus metus.
+004,conditional,"If it rains tomorrow, we will stay at home.","Jei rytoj lis, liksime namuose."
+005,idiom,She decided to break the ice by telling a joke.,Ji nusprendė pralaužti ledus papasakodama anekdotą.
+006,technical_instruction,Please save the document before closing the application.,"Prieš uždarydami programą, išsaugokite dokumentą."
+007,delivery,"The package should arrive by Friday, but delivery has not been confirmed yet.","Siunta turėtų atkeliauti iki penktadienio, tačiau pristatymas dar nepatvirtintas."
+008,numbers_and_currency,"The total cost is €25.50, including delivery.","Bendra kaina su pristatymu – 25,50 €."
+009,negation,I don't think this solution will work without additional changes.,"Nemanau, kad šis sprendimas veiks be papildomų pakeitimų."
+010,quotation,"“Don't worry,” she said. “We'll figure it out together.”","„Nesijaudink“, – pasakė ji. „Kartu rasime sprendimą.“"

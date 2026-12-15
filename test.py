@@ -1,0 +1,215 @@
+"""Translate the test CSV using a local LM Studio server (standard library only)."""
+
+import argparse
+import csv
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+from time import perf_counter
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+ROOT = Path(__file__).resolve().parent
+INSTRUCTION = (
+    "Translate the English text into fluent, natural Lithuanian. "
+    "Preserve the meaning, numbers, and punctuation. "
+    "Return only the Lithuanian translation, without explanations."
+)
+# Independent demonstrations for a base model; none are evaluation examples.
+# This is an experimental completion prompt, not an official Tilde template.
+COMPLETION_EXAMPLES = (
+    ("The book is on the table.", "Knyga yra ant stalo."),
+    ("We will meet at the library tomorrow.", "Rytoj susitiksime bibliotekoje."),
+    ("Thank you for your help.", "Ačiū už pagalbą."),
+)
+OUTPUT_FIELDS = [
+    "id", "category", "model", "prompt_format", "source", "reference", "prediction",
+    "finish_reason", "elapsed_seconds", "error",
+]
+
+
+def prompt_format_for(model, requested):
+    if requested != "auto":
+        return requested
+    name = model.lower().split("@")[0].replace("_", "/").rsplit("/", 1)[-1]
+    name = name.removesuffix("-gguf")
+    return "completion" if name in {"tildeopen-30b", "tildeopen-30b-64k"} else "chat"
+
+
+def is_tildeopen_model(model):
+    return "tildeopen" in model.lower().replace("_", "").replace("-", "")
+
+
+def build_request(model, source, prompt_format, max_tokens):
+    payload = {
+        "model": model, "temperature": 0, "seed": 42,
+        "max_tokens": max_tokens, "stream": False,
+    }
+    if prompt_format == "completion":
+        examples = "\n\n".join(
+            f"English: {english}\nLithuanian: {lithuanian}"
+            for english, lithuanian in COMPLETION_EXAMPLES
+        )
+        payload["prompt"] = f"{examples}\n\nEnglish: {source}\nLithuanian:"
+        # Stop before the base model invents another example after its answer.
+        payload["stop"] = ["\nEnglish:", "\nLithuanian:"]
+        return "/v1/completions", payload
+    payload["messages"] = [
+        {"role": "system", "content": INSTRUCTION},
+        {"role": "user", "content": source},
+    ]
+    return "/v1/chat/completions", payload
+
+
+def request_json(url, payload=None, timeout=300):
+    """Send a JSON request and provide readable local-server errors."""
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    request = Request(url, data=body, headers={"Content-Type": "application/json"})
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    except HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"LM Studio HTTP {error.code}: {detail}") from error
+    except (URLError, TimeoutError) as error:
+        raise RuntimeError(f"Cannot reach LM Studio at {url}: {error}") from error
+
+
+def loaded_model(base_url, timeout):
+    """Select one loaded text-generation model, including vision-language models."""
+    response = request_json(f"{base_url}/api/v0/models", timeout=timeout)
+    models = [
+        model["id"] for model in response["data"]
+        if model.get("type") in {"llm", "vlm"} and model.get("state") == "loaded"
+    ]
+    if len(models) != 1:
+        raise ValueError(
+            "Load exactly one language or vision-language model in LM Studio, "
+            "or specify --model MODEL_ID. "
+            f"Currently loaded text-generation models: {models}"
+        )
+    return models[0]
+
+
+def read_examples(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        required = {"id", "source", "reference"}
+        if not required.issubset(reader.fieldnames or []):
+            raise ValueError(f"Input CSV must contain these columns: {sorted(required)}")
+        rows = list(reader)
+    if not rows:
+        raise ValueError("Input CSV has no test phrases.")
+    seen = set()
+    for row in rows:
+        if not row.get("id", "").strip() or not row.get("source", "").strip():
+            raise ValueError("Each input row needs a nonempty id and source.")
+        if row["id"] in seen:
+            raise ValueError(f"Duplicate input id: {row['id']}")
+        seen.add(row["id"])
+    return rows
+
+
+def main(argv=None, *, tilde_only=False):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-url", default="http://127.0.0.1:1234", help="LM Studio server root URL")
+    parser.add_argument("--model", help="Model ID; defaults to the single loaded language model")
+    parser.add_argument(
+        "--prompt-format", choices=("auto", "chat", "completion"), default="auto",
+        help="TildeOpen uses testTildeOpen.py completion prompts; other models default to chat",
+    )
+    parser.add_argument("--input", type=Path, default=ROOT / "data" / "sample.csv")
+    parser.add_argument("--output", type=Path, help="New output CSV path; existing files are preserved")
+    parser.add_argument("--max-tokens", type=int, help="Output limit (default: TildeOpen 512, other models 256)")
+    parser.add_argument("--timeout", type=float, default=300, help="Timeout per HTTP request in seconds")
+    args = parser.parse_args(argv)
+    if (args.max_tokens is not None and args.max_tokens <= 0) or args.timeout <= 0:
+        parser.error("--max-tokens and --timeout must be positive")
+
+    base_url = args.base_url.rstrip("/")
+    model = args.model or loaded_model(base_url, args.timeout)
+    if tilde_only and not is_tildeopen_model(model):
+        parser.error("testTildeOpen.py requires a TildeOpen model. Use test.py for other models.")
+    if is_tildeopen_model(model):
+        if args.prompt_format == "chat":
+            parser.error("TildeOpen uses its reference completion prompt; choose auto or completion.")
+        from testTildeOpen import DEFAULT_MAX_TOKENS, build_request as build_tildeopen_request
+
+        if args.max_tokens is None:
+            args.max_tokens = DEFAULT_MAX_TOKENS
+        print("Runner: testTildeOpen.py (reference one-example prompt)", flush=True)
+        return run_translations(args, model, "completion", build_tildeopen_request)
+    if args.max_tokens is None:
+        args.max_tokens = 256
+    prompt_format = prompt_format_for(model, args.prompt_format)
+    return run_translations(args, model, prompt_format, build_request)
+
+
+def run_translations(args, model, prompt_format, request_builder):
+    """Run either model-specific request builder with the same output schema."""
+    examples = read_examples(args.input)
+    base_url = args.base_url.rstrip("/")
+    output = args.output or ROOT / "results" / f"lm_studio_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"
+    if output.resolve() == args.input.resolve():
+        raise ValueError("Output must be different from the input CSV.")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    failures = 0
+    print(f"Model: {model}", flush=True)
+    print(f"Prompt format: {prompt_format}", flush=True)
+    if prompt_format == "completion" and not is_tildeopen_model(model):
+        print("Using three independent translation examples for base-model completion.", flush=True)
+    print(f"Output: {output.resolve()}", flush=True)
+
+    # UTF-8 BOM allows spreadsheet applications on Windows to recognize Lithuanian text.
+    # Exclusive creation prevents accidental replacement of earlier experiment results.
+    with output.open("x", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=OUTPUT_FIELDS)
+        writer.writeheader()
+        stream.flush()
+        for index, example in enumerate(examples, start=1):
+            row = {field: example.get(field, "") for field in ("id", "category", "source", "reference")}
+            row.update(model=model, prompt_format=prompt_format, prediction="", finish_reason="", error="")
+            started = perf_counter()
+            try:
+                # Each sentence is an independent request. References are never sent.
+                endpoint, payload = request_builder(model, example["source"], prompt_format, args.max_tokens)
+                response = request_json(
+                    f"{base_url}{endpoint}", payload,
+                    timeout=args.timeout,
+                )
+                choice = response["choices"][0]
+                content = choice["text"] if prompt_format == "completion" else choice["message"]["content"]
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError("LM Studio returned an empty translation.")
+                row["prediction"] = content.strip()
+                row["model"] = response.get("model") or model
+                row["finish_reason"] = choice.get("finish_reason") or ""
+                if row["finish_reason"] != "stop":
+                    raise ValueError(
+                        f"Unexpected finish reason: {row['finish_reason']!r}; "
+                        "the prediction may be incomplete."
+                    )
+            except (RuntimeError, ValueError, KeyError, IndexError, TypeError) as error:
+                row["error"] = str(error)
+                failures += 1
+            row["elapsed_seconds"] = f"{perf_counter() - started:.3f}"
+            writer.writerow(row)
+            stream.flush()
+            status = f"ERROR: {row['error']}" if row["error"] else row["prediction"]
+            print(f"[{index}/{len(examples)}] {example['id']}: {status}", flush=True)
+
+    print(f"Saved {len(examples)} rows to {output.resolve()} ({failures} errors).")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    # Windows terminals/pipes may otherwise reject Lithuanian characters.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(1)
