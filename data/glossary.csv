@@ -1,0 +1,76 @@
+﻿id,english,lithuanian,term_type,notes
+G001,Austara,Austara,company,Fictional company name. Keep the spelling unchanged; Lithuanian quotation marks may surround it.
+G002,Austara Workspace,Austara Workspace,product,Fictional project and collaboration product. Do not translate the product name.
+G003,Austara Drive,Austara Drive,product,Fictional file storage product. Do not translate the product name.
+G004,Austara Flow,Austara Flow,product,Fictional workflow product. Do not translate the product name.
+G005,Austara Connect,Austara Connect,product,Fictional integration product. Do not translate the product name.
+G006,Austara Insight,Austara Insight,product,Fictional reporting product. Do not translate the product name.
+G007,Austara Guard,Austara Guard,product,Fictional access and security product. Do not translate the product name.
+G008,Austara One,Austara One,product,Fictional product suite. Do not translate the product name.
+G009,Starter plan,Pradinis planas,plan,Localized plan name. Inflect both words naturally in a sentence.
+G010,Team plan,Komandos planas,plan,Localized plan name. Keep the singular genitive Komandos; inflect planas as needed.
+G011,Business plan,Verslo planas,plan,Localized plan name. Keep Verslo; inflect planas as needed.
+G012,Enterprise plan,Didelių įmonių planas,plan,Localized plan name. Keep Didelių įmonių; inflect planas as needed.
+G013,workspace,darbo sritis,ui,A collaboration container. Base form shown; inflect naturally.
+G014,dashboard,suvestinė,ui,An overview of project activity and measures. Base form shown; inflect naturally.
+G015,project,projektas,ui,A container for a defined body of work. Base form shown; inflect naturally.
+G016,task,užduotis,ui,A unit of assigned work. Base form shown; inflect naturally.
+G017,workflow,darbo eiga,product_term,A sequence of work steps. Base form shown; inflect naturally.
+G018,automation,automatizavimas,product_term,A configured automated process. Base form shown; inflect naturally.
+G019,integration,integracija,technical,A configured link between services. Base form shown; inflect naturally.
+G020,connector,jungtis,technical,A component linking a particular external service. Distinguish from a network connection.
+G021,account,paskyra,ui,A user or service account. Do not use the invoice term for this sense.
+G022,organization,organizacija,ui,The top-level customer organization. Base form shown; inflect naturally.
+G023,team,komanda,ui,A group of collaborators. Distinguish from the Team plan name.
+G024,member,narys,ui,A person belonging to a team or organization. Use an appropriate grammatical form.
+G025,guest,svečias,ui,A collaborator with restricted access. Use an appropriate grammatical form.
+G026,administrator,administratorius,security,A person with administrative rights. Use an appropriate grammatical form.
+G027,owner,savininkas,security,A product role with ownership rights. Use an appropriate grammatical form.
+G028,role,vaidmuo,security,A defined set of responsibilities or rights. Base form shown; inflect naturally.
+G029,permission,leidimas,security,An authorization to perform a defined action. Base form shown; inflect naturally.
+G030,access,prieiga,security,The ability or right to reach a resource. Use the noun where the sentence requires it.
+G031,sign in,prisijungti,ui_action,Authentication action. Infinitive for a button; conjugate naturally in prose.
+G032,sign out,atsijungti,ui_action,Action ending a signed-in session. Infinitive for a button; conjugate naturally in prose.
+G033,password,slaptažodis,security,A secret used for authentication. Base form shown; inflect naturally.
+G034,passkey,prieigos raktas,security,A device-based authentication credential. Distinguish from an API key.
+G035,two-factor authentication,dviejų veiksnių autentifikavimas,security,Authentication with two factors. Inflect the final noun as needed.
+G036,single sign-on,bendrasis prisijungimas,security,A shared authentication mechanism across services. Base form shown; inflect naturally.
+G037,session,seansas,security,An authenticated interaction period. Base form shown; inflect naturally.
+G038,audit log,audito žurnalas,security,A record of supported administrative events. Inflect žurnalas as needed.
+G039,notification,pranešimas,ui,An application notification. Base form shown; inflect naturally.
+G040,reminder,priminimas,ui,A scheduled reminder to act. Base form shown; inflect naturally.
+G041,due date,terminas,ui,The deadline for a task. Base form shown; inflect naturally.
+G042,assignee,atsakingas asmuo,ui,The person assigned a task. Inflect both words naturally.
+G043,attachment,priedas,ui,A file attached to a task or comment. Base form shown; inflect naturally.
+G044,comment,komentaras,ui,A written comment on work. Base form shown; inflect naturally.
+G045,mention,paminėjimas,ui,A notification-generating reference to a person. Base form shown; inflect naturally.
+G046,version history,versijų istorija,product_term,The sequence of earlier file versions. Base form shown; inflect naturally.
+G047,backup,atsarginė kopija,technical,A copy retained for recovery. Inflect both words naturally.
+G048,restore,atkurti,ui_action,Recover an earlier file or setting. Infinitive for a button; conjugate naturally in prose.
+G049,synchronization,sinchronizavimas,technical,Keeping supported copies consistent. Base form shown; inflect naturally.
+G050,offline mode,veikimas neprisijungus,product_term,Working without an active connection. Inflect veikimas as needed.
+G051,storage,saugykla,technical,File storage as a resource or capacity. Saugyklos vieta may express capacity.
+G052,file sharing,failų bendrinimas,product_term,Giving others access to files. Inflect bendrinimas as needed.
+G053,shared link,bendrinimo nuoroda,product_term,A link granting controlled access to a resource. Inflect nuoroda as needed.
+G054,encryption,šifravimas,security,The transformation protecting information. Base form shown; inflect naturally.
+G055,encryption at rest,saugomų duomenų šifravimas,security,Encryption applied to stored information. Inflect šifravimas as needed.
+G056,encryption in transit,perduodamų duomenų šifravimas,security,Encryption applied while information travels. Inflect šifravimas as needed.
+G057,data retention,duomenų saugojimas,security,How long records are kept; use duomenų saugojimo trukmė or politika when context requires.
+G058,data residency,duomenų laikymo vieta,security,The geographical location of stored data. Inflect vieta as needed.
+G059,data export,duomenų eksportas,technical,Exporting records for external use. Inflect eksportas or use a natural verbal form.
+G060,data import,duomenų importas,technical,Importing records from a source. Inflect importas or use a natural verbal form.
+G061,subscription,prenumerata,billing,An ongoing product subscription. Base form shown; inflect naturally.
+G062,billing cycle,atsiskaitymo laikotarpis,billing,The recurring period used for billing. Inflect laikotarpis as needed.
+G063,invoice,sąskaita faktūra,billing,A billing document. Inflect both words; distinguish from account.
+G064,payment method,mokėjimo būdas,billing,The selected way to pay. Inflect būdas as needed.
+G065,free trial,nemokamas bandomasis laikotarpis,billing,A time-limited free evaluation. Inflect the phrase naturally.
+G066,seat,naudotojo vieta,billing,One licensed member position; not a physical seat. Inflect naturally for quantity.
+G067,usage limit,naudojimo limitas,billing,A cap on allowed use of a feature. Inflect limitas as needed.
+G068,service-level agreement,paslaugų lygio susitarimas,support,An agreement defining covered service commitments. Inflect susitarimas as needed.
+G069,uptime,pasiekiamumas,support,Service availability over a defined period. Add rodiklis when describing a figure.
+G070,API key,API raktas,technical,An API credential. Keep API uppercase; inflect raktas as needed.
+G071,API endpoint,API galinis taškas,technical,The address handling a specific API operation. Keep API uppercase; inflect the phrase.
+G072,request timeout,užklausos laukimo laiko viršijimas,technical,The event of exceeding the wait time. Viršytas užklausos laukimo laikas is allowed in an error message.
+G073,rate limit,užklausų dažnio limitas,technical,A cap on request frequency. Inflect limitas as needed.
+G074,support ticket,pagalbos užklausa,support,A tracked request to the support team. Inflect užklausa as needed.
+G075,knowledge base,žinių bazė,support,The support article collection. Inflect bazė as needed.

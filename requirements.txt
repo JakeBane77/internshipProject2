@@ -1,6 +1,10 @@
 # Used when the model configuration loader is implemented.
 PyYAML>=6.0,<7.0
 
+# Local reference-based translation evaluation.
+unbabel-comet==2.2.7
+# COMET/torchmetrics still import pkg_resources, removed by newer setuptools.
+setuptools>=70,<81
+
 # Add and pin the inference runtime after the four models are selected.
 # Install a CUDA-enabled PyTorch build appropriate for the local GPU.
-# Add COMET dependencies when evaluation is implemented.
