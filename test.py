@@ -123,7 +123,7 @@ def main(argv=None, *, tilde_only=False):
     )
     parser.add_argument("--input", type=Path, default=ROOT / "data" / "sample.csv")
     parser.add_argument("--output", type=Path, help="New output CSV path; existing files are preserved")
-    parser.add_argument("--max-tokens", type=int, help="Output limit (default: 256; TildeOpen default defined in testTildeOpen.py)")
+    parser.add_argument("--max-tokens", type=int, help="Output limit (default: 512; TildeOpen default defined in testTildeOpen.py)")
     parser.add_argument("--timeout", type=float, default=300, help="Timeout per HTTP request in seconds")
     args = parser.parse_args(argv)
     if (args.max_tokens is not None and args.max_tokens <= 0) or args.timeout <= 0:
@@ -145,7 +145,7 @@ def main(argv=None, *, tilde_only=False):
         print("Runner: testTildeOpen.py (reference one-example prompt)", flush=True)
         return run_translations(args, model, "completion", build_tildeopen_request)
     if args.max_tokens is None:
-        args.max_tokens = 256
+        args.max_tokens = 512
     prompt_format = prompt_format_for(model, args.prompt_format)
     if prompt_format != "chat" and args.instruction is not None:
         parser.error("--instruction requires chat mode")
@@ -197,12 +197,18 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
                     timeout=args.timeout,
                 )
                 choice = response["choices"][0]
-                content = choice["text"] if prompt_format == "completion" else choice["message"]["content"]
-                if not isinstance(content, str) or not content.strip():
-                    raise ValueError("LM Studio returned an empty translation.")
-                row["prediction"] = content.strip()
+                # Preserve response diagnostics even when no final translation was produced.
                 row["model"] = response.get("model") or model
                 row["finish_reason"] = choice.get("finish_reason") or ""
+                content = choice["text"] if prompt_format == "completion" else choice["message"]["content"]
+                if not isinstance(content, str) or not content.strip():
+                    detail = f"LM Studio returned an empty translation (finish_reason={row['finish_reason']!r})."
+                    if row["finish_reason"] == "length":
+                        detail += f" Output token limit reached (max_tokens={args.max_tokens})."
+                    if prompt_format == "chat" and choice["message"].get("reasoning_content"):
+                        detail += " Reasoning was returned without a final translation; disable thinking or increase the output limit."
+                    raise ValueError(detail)
+                row["prediction"] = content.strip()
                 if row["finish_reason"] != "stop":
                     raise ValueError(
                         f"Unexpected finish reason: {row['finish_reason']!r}; "

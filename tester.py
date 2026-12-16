@@ -278,7 +278,7 @@ def main(argv=None):
 
             args.max_tokens = DEFAULT_MAX_TOKENS
         else:
-            args.max_tokens = 256
+            args.max_tokens = 512
 
     started = perf_counter()
     folder = args.output_dir.resolve() / f"tester_{datetime.now():%Y%m%d_%H%M%S_%f}"

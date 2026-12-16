@@ -39,7 +39,7 @@ Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `tester.py`, or 
 | `--instructions NAME ...` | Ordered instruction sequence; the five presets listed above. |
 | `--model` | LM Studio model ID; otherwise selects the single loaded language or vision-language model. |
 | `--base-url` | Server root; `http://127.0.0.1:1234`, without `/v1`. |
-| `--max-tokens` | Output token limit; currently 256 for all models. TildeOpen's default is defined in `testTildeOpen.py`. |
+| `--max-tokens` | Output token limit; currently 512 for non-Tilde models and 256 for TildeOpen. TildeOpen's default is defined in `testTildeOpen.py`. |
 | `--timeout` | Seconds allowed per translation request; 300. |
 | `--comet-model` | Reference-based checkpoint; `Unbabel/wmt22-comet-da`, or a local `.ckpt` path. |
 | `--comet-device` | `cpu` (default), `auto`, or `cuda`; `auto` checks Python's PyTorch installation. |
@@ -85,6 +85,26 @@ MY_INSTRUCTION = (
 Use `source_format="raw"` for instructions expecting plain text. Restart after editing, then run `tester.py --instructions my_variant final_check`.
 
 Standalone `test.py` uses the `INSTRUCTION` assignment unless `--instruction` is supplied. `tester.py` uses its own `DEFAULT_INSTRUCTIONS`. Keep the prompt module unchanged during a workflow: its hash is checked to prevent comparing changed definitions under one run. Prompt rules mitigate injection but do not guarantee resistance; inspect attack cases as well as COMET scores.
+
+### Qwen thinking mode and output limits
+
+Qwen3.5 can spend the output budget on reasoning before producing its final answer. A response with empty `message.content` and `finish_reason="length"` is incomplete even if reasoning contains translation text. The runner records the server's model ID and finish reason before checking content, and reports the token limit and reasoning-only output in the error field. Reasoning text is not used as a prediction or copied into the error.
+
+For short translation segments, disable thinking first and use 256-512 output tokens. Non-Tilde runners currently default to 512; TildeOpen retains 256. Set the budget explicitly for a run with:
+
+```powershell
+.\.venv\Scripts\python.exe tester.py --max-tokens 512
+```
+
+The installed `qwen/qwen3.5-9b` model configuration provides an **Enable Thinking** control, enabled by default. In LM Studio, open the Qwen model's settings, turn **Enable Thinking** off, and apply the setting to the model used by the local server. Apply/reload the model if LM Studio requests it; a chat-only setting may not affect API requests. If the toggle is unavailable or the API still returns reasoning, the model's **Prompt Template** can be overridden by adding this line before the existing Jinja template:
+
+```jinja
+{%- set enable_thinking = false %}
+```
+
+Keep the rest of the template and save/apply the override for the server model. This model's installed template checks that variable. Qwen3.5 does not officially support the older `/think` and `/nothink` prompt switches. See the [Qwen3.5 non-thinking instructions](https://huggingface.co/Qwen/Qwen3.5-9B#instruct-or-non-thinking-mode).
+
+If keeping thinking enabled, try `--max-tokens 1024` initially and check for `finish_reason="length"`; reasoning plus the final answer share the output budget. Ensure the prompt and requested output fit the loaded context window, and allow a longer request timeout if generation needs it. Increasing the limit prevents truncation when sufficient, but does not guarantee better translation quality. The runner does not currently send a per-request thinking override.
 
 ### TildeOpen
 

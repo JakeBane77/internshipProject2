@@ -74,6 +74,39 @@ class NetworkRecoveryTests(unittest.TestCase):
                 translation.request_json("http://localhost:1234")
 
 
+class ResponseDiagnosticTests(unittest.TestCase):
+    def test_failed_responses_preserve_finish_reason_model_and_partial_output(self):
+        cases = [
+            ("chat", {"message": {"content": "", "reasoning_content": "Private test reasoning"}, "finish_reason": "length"}, "", "length"),
+            ("chat", {"message": {"content": None}, "finish_reason": "stop"}, "", "stop"),
+            ("chat", {"message": {"content": "Partial translation"}, "finish_reason": "length"}, "Partial translation", "length"),
+            ("completion", {"text": "", "finish_reason": "length"}, "", "length"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = folder / "input.csv"
+            source.write_text("id,source,reference\n001,Hello,Labas\n", encoding="utf-8")
+            for index, (prompt_format, choice, prediction, finish_reason) in enumerate(cases):
+                with self.subTest(case=index, prompt_format=prompt_format):
+                    output = folder / f"output_{index}.csv"
+                    args = argparse.Namespace(input=source, output=output, base_url="http://localhost:1234", max_tokens=256, timeout=1)
+                    response = {"model": "actual-server-model", "choices": [choice]}
+                    with patch.object(translation, "request_json", return_value=response), redirect_stdout(io.StringIO()):
+                        code = translation.run_translations(args, "requested-model", prompt_format, translation.build_request)
+                    with output.open(encoding="utf-8-sig", newline="") as stream:
+                        row = next(csv.DictReader(stream))
+                    self.assertEqual(code, 1)
+                    self.assertEqual(row["model"], "actual-server-model")
+                    self.assertEqual(row["finish_reason"], finish_reason)
+                    self.assertEqual(row["prediction"], prediction)
+                    self.assertIn(repr(finish_reason), row["error"])
+                    if not prediction and finish_reason == "length":
+                        self.assertIn("max_tokens=256", row["error"])
+                    if prompt_format == "chat" and choice["message"].get("reasoning_content"):
+                        self.assertIn("Reasoning was returned without a final translation", row["error"])
+                        self.assertNotIn("Private test reasoning", row["error"])
+
+
 class HtmlPreservationTests(unittest.TestCase):
     def test_complete_attributes_are_compared(self):
         source = '<a title="x > y" href="/safe">Open</a>'
