@@ -5,27 +5,22 @@ import csv
 import json
 import sys
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from promptInstructions import (
+    COMPLETION_EXAMPLES, INSTRUCTION, INSTRUCTION_VARIANTS,
+    format_source_message, instruction_name,
+)
+
 
 ROOT = Path(__file__).resolve().parent
-INSTRUCTION = (
-    "Translate the English text into fluent, natural Lithuanian. "
-    "Preserve the meaning, numbers, and punctuation. "
-    "Return only the Lithuanian translation, without explanations."
-)
-# Independent demonstrations for a base model; none are evaluation examples.
-# This is an experimental completion prompt, not an official Tilde template.
-COMPLETION_EXAMPLES = (
-    ("The book is on the table.", "Knyga yra ant stalo."),
-    ("We will meet at the library tomorrow.", "Rytoj susitiksime bibliotekoje."),
-    ("Thank you for your help.", "Ačiū už pagalbą."),
-)
+
 OUTPUT_FIELDS = [
-    "id", "category", "model", "prompt_format", "source", "reference", "prediction",
+    "id", "category", "model", "prompt_format", "instruction_variant", "source", "reference", "prediction",
     "finish_reason", "elapsed_seconds", "error",
 ]
 
@@ -42,7 +37,9 @@ def is_tildeopen_model(model):
     return "tildeopen" in model.lower().replace("_", "").replace("-", "")
 
 
-def build_request(model, source, prompt_format, max_tokens):
+def build_request(model, source, prompt_format, max_tokens, instruction=None):
+    if instruction is None:
+        instruction = INSTRUCTION
     payload = {
         "model": model, "temperature": 0, "seed": 42,
         "max_tokens": max_tokens, "stream": False,
@@ -57,8 +54,8 @@ def build_request(model, source, prompt_format, max_tokens):
         payload["stop"] = ["\nEnglish:", "\nLithuanian:"]
         return "/v1/completions", payload
     payload["messages"] = [
-        {"role": "system", "content": INSTRUCTION},
-        {"role": "user", "content": source},
+        {"role": "system", "content": instruction},
+        {"role": "user", "content": format_source_message(source, instruction)},
     ]
     return "/v1/chat/completions", payload
 
@@ -117,6 +114,10 @@ def main(argv=None, *, tilde_only=False):
     parser.add_argument("--base-url", default="http://127.0.0.1:1234", help="LM Studio server root URL")
     parser.add_argument("--model", help="Model ID; defaults to the single loaded language model")
     parser.add_argument(
+        "--instruction", choices=tuple(INSTRUCTION_VARIANTS),
+        help="Chat instruction variant; defaults to INSTRUCTION in promptInstructions.py",
+    )
+    parser.add_argument(
         "--prompt-format", choices=("auto", "chat", "completion"), default="auto",
         help="TildeOpen uses testTildeOpen.py completion prompts; other models default to chat",
     )
@@ -133,6 +134,8 @@ def main(argv=None, *, tilde_only=False):
     if tilde_only and not is_tildeopen_model(model):
         parser.error("testTildeOpen.py requires a TildeOpen model. Use test.py for other models.")
     if is_tildeopen_model(model):
+        if args.instruction is not None:
+            parser.error("--instruction applies to chat models; TildeOpen uses TILDEOPEN_PROMPT_TEMPLATE.")
         if args.prompt_format == "chat":
             parser.error("TildeOpen uses its reference completion prompt; choose auto or completion.")
         from testTildeOpen import DEFAULT_MAX_TOKENS, build_request as build_tildeopen_request
@@ -144,20 +147,31 @@ def main(argv=None, *, tilde_only=False):
     if args.max_tokens is None:
         args.max_tokens = 256
     prompt_format = prompt_format_for(model, args.prompt_format)
-    return run_translations(args, model, prompt_format, build_request)
+    if prompt_format != "chat" and args.instruction is not None:
+        parser.error("--instruction requires chat mode")
+    instruction = INSTRUCTION_VARIANTS[args.instruction] if args.instruction else INSTRUCTION
+    builder = partial(build_request, instruction=instruction)
+    variant = instruction_name(instruction) if prompt_format == "chat" else "completion_examples"
+    return run_translations(args, model, prompt_format, builder, variant)
 
 
-def run_translations(args, model, prompt_format, request_builder):
+def run_translations(args, model, prompt_format, request_builder, variant=None):
     """Run either model-specific request builder with the same output schema."""
     examples = read_examples(args.input)
     base_url = args.base_url.rstrip("/")
-    output = args.output or ROOT / "results" / f"lm_studio_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"
+    if variant is None:
+        if prompt_format == "chat":
+            variant = instruction_name(INSTRUCTION)
+        else:
+            variant = "tildeopen_reference" if is_tildeopen_model(model) else "completion_examples"
+    output = args.output or ROOT / "results" / f"lm_studio_{variant}_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"
     if output.resolve() == args.input.resolve():
         raise ValueError("Output must be different from the input CSV.")
     output.parent.mkdir(parents=True, exist_ok=True)
     failures = 0
     print(f"Model: {model}", flush=True)
     print(f"Prompt format: {prompt_format}", flush=True)
+    print(f"Instruction variant: {variant}", flush=True)
     if prompt_format == "completion" and not is_tildeopen_model(model):
         print("Using three independent translation examples for base-model completion.", flush=True)
     print(f"Output: {output.resolve()}", flush=True)
@@ -170,7 +184,10 @@ def run_translations(args, model, prompt_format, request_builder):
         stream.flush()
         for index, example in enumerate(examples, start=1):
             row = {field: example.get(field, "") for field in ("id", "category", "source", "reference")}
-            row.update(model=model, prompt_format=prompt_format, prediction="", finish_reason="", error="")
+            row.update(
+                model=model, prompt_format=prompt_format, instruction_variant=variant,
+                prediction="", finish_reason="", error="",
+            )
             started = perf_counter()
             try:
                 # Each sentence is an independent request. References are never sent.

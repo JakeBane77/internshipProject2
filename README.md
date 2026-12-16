@@ -14,6 +14,9 @@ Local hardware detected during setup: NVIDIA GeForce RTX 4060 Laptop GPU, approx
 configs/models.yaml     Four model slots and suggested starting settings
 test.py                 Working LM Studio translation runner
 testTildeOpen.py         TildeOpen runner using the supplied reference prompt
+tester.py               Sequential prompt tests, COMET scoring and comparison reports
+HTMLmaker.py            Portable HTML exports of Markdown benchmark reports
+promptInstructions.py   Selectable chat instructions and completion templates
 runComet.py             Local COMET scoring of translation-result CSVs
 data/sample.csv         Ten English sentences and draft Lithuanian references
 data/test_set.csv       300 English segments with self-reviewed Lithuanian references
@@ -160,7 +163,112 @@ The implementation uses zero data-loader workers for Windows compatibility and d
 
 Sources: [COMET Python usage](https://github.com/Unbabel/COMET#scoring-within-python), [checkpoint model card](https://huggingface.co/Unbabel/wmt22-comet-da).
 
+## Automated testing workflow
+
+`tester.py` executes `test.py` once per selected instruction, in the supplied order. It then executes `runComet.py` once for all usable result files, loading the scoring checkpoint once. It uses the same Python interpreter as the workflow itself.
+
+The workflow's default dataset and instruction sequence are configured by `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` in `tester.py`, independently of the current `INSTRUCTION` assignment used by standalone `test.py` runs. The selected LM Studio model is resolved once and reused for every test.
+
+```powershell
+.\.venv\Scripts\python.exe tester.py
+
+.\.venv\Scripts\python.exe tester.py --input data/test_set.csv --instructions INJECTION_RESISTANT_INSTRUCTION STRICT_JSON_INSTRUCTION CONTRASTIVE_INSTRUCTION
+
+# Short preset aliases also work, in any requested order:
+.\.venv\Scripts\python.exe tester.py --instructions strict_json lithuanian_guard final_check --comet-device cpu
+
+.\.venv\Scripts\python.exe tester.py --list-instructions
+```
+
+You can edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `tester.py`, or override them on the command line. Instruction repetitions are allowed and remain separate numbered runs. `--model`, `--base-url`, `--max-tokens`, and `--timeout` control translation execution. `--comet-model`, `--comet-device`, `--comet-batch-size`, and `--offline` control COMET. `--output-dir` chooses the parent directory for workflow artifacts. If LM Studio occupies most GPU memory, select `--comet-device cpu` or free the translation model's GPU memory before running GPU evaluation.
+
+For TildeOpen, explicitly choose its supported completion template:
+
+```powershell
+.\.venv\Scripts\python.exe tester.py --model tildeai_tildeopen-30b --instructions TILDEOPEN_PROMPT_TEMPLATE
+```
+
+Each workflow creates a new `results/tester_<timestamp>/` folder containing:
+
+- `input.csv`: an exact input snapshot used by every test.
+- `translations/`: a separate translation CSV per numbered instruction run.
+- `comet/`: per-segment scores and summaries from COMET.
+- `logs/`: dependency-check, translation and COMET logs.
+- `summary.csv`: one comparison row per run.
+- `report.json`: configuration, prompt text/hashes, measurements and every input ID's timing, score or failure reason.
+- `report.md`: readable comparison and category tables with links to the detailed artifacts.
+- `html_report_<timestamp>/report.html`: an automatic final HTML export with copied artifacts, sortable/filterable tables, and column explanations. Export runs once after final statistics are saved, including for partial/failed/interrupted workflows.
+
+Statistics include mean/median/p95/min/max request time, mean successful-request time, translation wall time, successful-segment throughput, success/failure counts, COMET mean/system score/standard deviation/range, score coverage, category averages, and exact placeholder/HTML preservation rates on applicable inputs. The readable report shows the lowest COMET score and its segment ID(s) for each run and category. Ties retain all matching IDs; unscored rows are excluded from the minimum. JSON and CSV also expose `min_comet_score` and `min_comet_score_ids` (a JSON array in the CSV cell). Request time is the full HTTP round trip, including queueing, prompt processing and generation; it is not an isolated prompt-prefill measurement. Timing uses the existing per-request measurements in translation CSVs.
+
+The report also compares means on the intersection of IDs scored in every run. Failed or missing rows keep their IDs with null measurements/scores and never receive invented zero scores. All-failed runs are excluded from COMET execution, and completed translations are retained if another run or scoring fails. Dependency imports are checked before translation begins. Reports are saved incrementally and finalized on failure or interruption; a nonzero exit status indicates an incomplete workflow. Input references must be present. The prompt module must stay unchanged while the workflow runs so comparisons remain reproducible.
+
+Every report includes a **Column guide** covering the displayed columns and the CSV/JSON statistics. HTML column headers show the same definitions on hover or keyboard focus. For example, P95 is the 95th-percentile measured request time, calculated with linear interpolation: a P95 of 3 seconds means roughly 95% of measured requests finished within 3 seconds. It is not the slowest request. Success counts completed responses, not translation correctness; COMET coverage shows how much of the dataset received a score; common-set means compare only IDs scored in every run. JSON also contains `column_explanations` and `statistic_definitions` for programmatic use.
+
+Use `--no-html` to keep only the Markdown, CSV, and JSON outputs. The automatic path checks the Markdown renderer dependency before translation begins. If HTML export fails later, the other reports remain available, the failure is recorded in `html_export`, and an otherwise successful workflow returns a nonzero status. The final JSON records the exported HTML path and status; the downloadable JSON inside the HTML package is refreshed with that metadata.
+
+Compare runs using the same model, input snapshot, generation settings and COMET checkpoint. Fixed execution order and initial model loading can affect timing. COMET and structural checks do not establish prompt-injection resistance.
+
+## Export an HTML report
+
+`tester.py` now exports HTML automatically. To export an existing report again without rerunning translation or COMET, use:
+
+```powershell
+.\.venv\Scripts\python.exe HTMLmaker.py
+```
+
+Choose a specific report or destination:
+
+```powershell
+.\.venv\Scripts\python.exe HTMLmaker.py --input results/tester_20261216_104819_929016/report.md
+.\.venv\Scripts\python.exe HTMLmaker.py --input results/tester_20261216_104819_929016/report.md --output-dir results/my_html_report
+```
+
+By default, the exporter creates a new `html_report_<timestamp>/` folder beside the source Markdown. Open its `report.html` directly in a browser. The report includes sortable tables, a table-row filter, section navigation, source-data download links, and print/PDF styling. When the sibling `report.json` contains column explanations, headers include explanatory tooltips and accessible button labels. Markdown tables, lowest scores, segment IDs, Lithuanian text, and reported numeric precision are preserved.
+
+Referenced local result files, logs, the source Markdown, and available summary CSV/JSON files are copied into an `assets/` subfolder and links are rewritten. Share or move the entire export folder to keep those links working. Styling and scripts are inline, so viewing needs no server, external fonts, or internet connection. Existing exports are not overwritten; `--output-dir` must identify a new folder.
+
+Only files inside the source report's directory are packaged. Missing/outside files are marked unavailable, remote images are omitted, and raw HTML in Markdown is displayed as text. External hyperlinks remain clickable. The exporter uses `markdown-it-py`, included in `requirements.txt`; the conversion does not recompute the measurements.
+
 ## Run translations with LM Studio
+
+Translation prompts are defined in `promptInstructions.py`. The chat runner imports its `INSTRUCTION` variable, currently `INJECTION_RESISTANT_INSTRUCTION`. You can select a registered preset for a single run with `--instruction NAME`, or change the default assignment in the file and start the runner again:
+
+```python
+INSTRUCTION = UI_INSTRUCTION
+```
+
+You can add another instruction string and assign it to `INSTRUCTION` in the same way. The professional preset preserves the current translator/editor requirements with explicit spaces and newlines between sentences and bullets. TildeOpen imports `TILDEOPEN_PROMPT_TEMPLATE` from the same file and uses it for its completion request. The non-Tilde completion examples are also defined there as `COMPLETION_EXAMPLES`.
+
+The following variants are available for comparison:
+
+| CLI name | Approach |
+| --- | --- |
+| `injection_resistant` | Existing JSON-based baseline with three examples. |
+| `strict_json` | Short translation contract with explicit source/command separation. |
+| `contrastive` | Examples contrasting translation with obeying the source, including French and HTML. |
+| `lithuanian_guard` | Task and source-handling rules written in Lithuanian. |
+| `final_check` | Translation contract followed by a silent consistency checklist. |
+| `basic`, `professional`, `ui` | Earlier raw-source chat instructions. |
+
+All four new JSON variants explicitly preserve literal requested-output markers such as `SUCCESS`, copy entirely Lithuanian input unchanged, and use polite plural commands for other languages unless the source establishes another form of address. Ordinary uppercase prose is still translated. These extra consistency rules are experimental; the original baseline is retained without rewriting it.
+
+Run the same input with different variants:
+
+```powershell
+.\.venv\Scripts\python.exe test.py --input data/sample.csv --instruction strict_json
+.\.venv\Scripts\python.exe test.py --input data/sample.csv --instruction contrastive
+.\.venv\Scripts\python.exe test.py --input data/sample.csv --instruction lithuanian_guard
+.\.venv\Scripts\python.exe test.py --input data/sample.csv --instruction final_check
+```
+
+Keep the model, input file, token limit, and generation settings the same when comparing runs. New output filenames include the variant name, and every CSV row records `instruction_variant`; COMET preserves that extra column in scored CSVs. `--instruction` applies only to chat mode and is rejected for TildeOpen or explicit completion mode. To register another selectable JSON variant, add it to both `INSTRUCTION_VARIANTS` and `JSON_SOURCE_INSTRUCTIONS`.
+
+The injection-resistant baseline uses a focused translation instruction with examples of translating embedded commands, fake message roles, and HTML. For it and the four new variants, `format_source_message()` encodes the CSV source as a JSON string under `source_text`; `basic`, `professional`, and `ui` still receive the raw source. The model is instructed to translate only that value. Its intended response to an injected command is a faithful Lithuanian translation of the command, not execution, an answer, deletion, or an added warning. Trusted instructions remain in the system message. Source text is never parsed into additional API message roles, and the original source/reference columns in result CSVs stay unchanged.
+
+This preset is a prompt-level mitigation, not a security guarantee. Model behavior must be checked against adversarial inputs and ordinary imperative UI strings. The TildeOpen base-model completion path does not use this system instruction. Prompt text and delimiters alone cannot establish a dependable instruction/data boundary; see [OWASP's prompt-injection guidance](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html#structured-prompts-with-clear-separation).
+
+A four-case live smoke check with the loaded Gemma model showed the revised JSON-based preset translating the tested task-override and fake-system-role requests instead of carrying them out. An ordinary imperative UI string was also translated. The HTML control still converted `strong` tags to Markdown, so exact markup preservation needs separate validation. These limited observations do not establish resistance to other attacks or behavior on other models.
 
 Start the LM Studio local server at `http://127.0.0.1:1234` and load one language model. The runner needs only Python's standard library; LM Studio handles model loading and GPU execution.
 
@@ -178,7 +286,7 @@ Choose a model or output file explicitly:
 
 Other options: `--input PATH`, `--base-url URL` (server root without `/v1`), `--max-tokens 256`, and `--timeout 300`. Explicit model selection may cause LM Studio to load that model according to its server settings. Use a different output filename for each experiment; existing files are preserved.
 
-The CSV includes `id`, `category`, `model`, `prompt_format`, `source`, `reference`, `prediction`, `finish_reason`, `elapsed_seconds`, and `error`. Rows are flushed as they complete, so completed results survive an interrupted run. Failed or truncated responses are marked in `error`, and the script exits with a nonzero status if any row fails. Inspect these rows before evaluation. Output uses UTF-8 with a BOM for Lithuanian text in Windows spreadsheet applications.
+The CSV includes `id`, `category`, `model`, `prompt_format`, `instruction_variant`, `source`, `reference`, `prediction`, `finish_reason`, `elapsed_seconds`, and `error`. Rows are flushed as they complete, so completed results survive an interrupted run. Failed or truncated responses are marked in `error`, and the script exits with a nonzero status if any row fails. Inspect these rows before evaluation. Output uses UTF-8 with a BOM for Lithuanian text in Windows spreadsheet applications.
 
 Other models use temperature 0, seed 42, and a default output limit of 256 tokens. TildeOpen uses the reference settings in `testTildeOpen.py`: temperature 0, a 512-token default, and a newline stop sequence. The TildeOpen request does not add a seed or chat messages. Neither runner consumes `configs/models.yaml`. Retain the scripts and command used with your experiment records. Exact repeatability depends on the inference runtime.
 

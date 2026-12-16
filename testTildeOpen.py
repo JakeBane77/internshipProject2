@@ -2,6 +2,8 @@
 
 import sys
 
+from promptInstructions import TILDEOPEN_PROMPT_TEMPLATE
+
 
 DEFAULT_MAX_TOKENS = 256
 
@@ -12,12 +14,7 @@ def build_request(model, source, prompt_format, max_tokens):
         raise ValueError("TildeOpen requires the completion prompt format.")
     return "/v1/completions", {
         "model": model,
-        "prompt": (
-            "English: Good morning.\n"
-            "Lithuanian: Labas rytas.\n\n"
-            f"English: {source}\n"
-            "Lithuanian:"
-        ),
+        "prompt": TILDEOPEN_PROMPT_TEMPLATE.format(source=source),
         "temperature": 0.0,
         "max_tokens": max_tokens,
         "stop": ["\n"],

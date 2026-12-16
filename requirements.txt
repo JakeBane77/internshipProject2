@@ -6,5 +6,8 @@ unbabel-comet==2.2.7
 # COMET/torchmetrics still import pkg_resources, removed by newer setuptools.
 setuptools>=70,<81
 
+# Portable HTML exports of Markdown benchmark reports.
+markdown-it-py>=4,<5
+
 # Add and pin the inference runtime after the four models are selected.
 # Install a CUDA-enabled PyTorch build appropriate for the local GPU.
