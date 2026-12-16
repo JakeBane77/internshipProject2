@@ -165,7 +165,7 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="New scored CSV path, for a single input only")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "results")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Reference-based COMET Hub ID or local .ckpt path")
-    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="cpu", help="Evaluation device (default: cpu)")
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--skip-invalid", action="store_true", help="Retain failed/incomplete rows with blank scores and an exclusion reason")
     parser.add_argument("--offline", action="store_true", help="Use only cached/local model and tokenizer files")

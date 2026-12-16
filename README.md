@@ -42,7 +42,7 @@ Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `tester.py`, or 
 | `--max-tokens` | Output token limit; currently 256 for all models. TildeOpen's default is defined in `testTildeOpen.py`. |
 | `--timeout` | Seconds allowed per translation request; 300. |
 | `--comet-model` | Reference-based checkpoint; `Unbabel/wmt22-comet-da`, or a local `.ckpt` path. |
-| `--comet-device` | `auto`, `cpu`, or `cuda`; `auto` checks Python's PyTorch installation. |
+| `--comet-device` | `cpu` (default), `auto`, or `cuda`; `auto` checks Python's PyTorch installation. |
 | `--comet-batch-size` | Evaluation batch size; 4. |
 | `--offline` | Require cached/local COMET, encoder, and tokenizer files. |
 | `--output-dir` | Parent for the new workflow folder; `results/`. |
@@ -171,7 +171,7 @@ Run translation without scoring or workflow reports:
 Score existing translations with one locally loaded COMET checkpoint:
 
 ```powershell
-.\.venv\Scripts\python.exe runComet.py --input results/first_run.csv results/second_run.csv --device auto --batch-size 4
+.\.venv\Scripts\python.exe runComet.py --input results/first_run.csv results/second_run.csv --device cpu --batch-size 4
 .\.venv\Scripts\python.exe runComet.py --input results/first_run.csv --model "C:\models\wmt22-comet-da\checkpoints\model.ckpt" --offline
 ```
 
@@ -197,6 +197,23 @@ LM Studio's GPU settings and Python COMET's PyTorch device are independent. Chec
 ```
 
 For GPU evaluation, install the CUDA-enabled build from the [PyTorch installation selector](https://pytorch.org/get-started/locally/) using this virtual environment's Python. `--comet-device cuda` fails when CUDA is unavailable; `auto` falls back to CPU. Reduce `--comet-batch-size` on GPU memory errors. If the translation model occupies most VRAM, use CPU COMET or run standalone scoring after unloading it.
+
+The Windows/Python 3.12 environment was verified with PyTorch `2.15.0+cu132` (CUDA 13.2) on the RTX 4060 Laptop GPU. Recreate that installation with:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --upgrade "torch==2.15.0+cu132" --index-url https://download.pytorch.org/whl/cu132 -c constraints.txt --no-cache-dir
+.\.venv\Scripts\python.exe -m pip check
+```
+
+Both `runComet.py` and `tester.py` default to CPU scoring. Select `--device auto` or `--comet-device auto` to use CUDA when available. To require GPU scoring explicitly:
+
+```powershell
+.\.venv\Scripts\python.exe runComet.py --device cuda --batch-size 1
+```
+
+A two-segment check using the cached `Unbabel/wmt22-comet-da` checkpoint confirmed GPU scoring, with approximately 2.2 GB peak PyTorch GPU memory allocation at batch size 1. This verifies execution, not translation quality: reference translations were copied as test predictions. Verification artifacts are under `results/gpu_smoke_20261216_123429_899759/`.
+
+The translation model remains loaded after `tester.py` finishes translation requests. When opting into GPU scoring, leave enough VRAM for both models, or run translation and standalone COMET scoring separately, unloading the LM Studio model between stages. The loaded translation model previously occupied nearly all 8 GB of this GPU.
 
 `requirements.txt` pins COMET 2.2.7 and keeps setuptools below 81 because the COMET/torchmetrics stack still imports `pkg_resources`. A deprecation warning alone is not an import failure. COMET requires NumPy below 2 and protobuf below 5.
 

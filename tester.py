@@ -251,7 +251,7 @@ def main(argv=None):
     parser.add_argument("--max-tokens", type=int)
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--comet-model", default=comet_runner.DEFAULT_MODEL)
-    parser.add_argument("--comet-device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--comet-device", choices=("auto", "cpu", "cuda"), default="cpu", help="COMET evaluation device (default: cpu)")
     parser.add_argument("--comet-batch-size", type=int, default=4)
     parser.add_argument("--offline", action="store_true", help="Use only cached/local files for COMET")
     parser.add_argument("--no-html", action="store_true", help="Skip the automatic final HTML export")
