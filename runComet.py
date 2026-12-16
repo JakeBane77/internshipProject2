@@ -13,6 +13,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from statistics import fmean
 
+from src.csv_io import read_csv
+
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_MODEL = "Unbabel/wmt22-comet-da"
@@ -22,24 +24,12 @@ REQUIRED_FIELDS = {"id", "model", "source", "prediction", "reference"}
 
 def read_results(path, skip_invalid=False):
     """Validate rows before loading weights; retain excluded rows in the output."""
-    with path.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
-        fields = reader.fieldnames or []
-        missing = REQUIRED_FIELDS - set(fields)
-        if missing:
-            raise ValueError(f"{path}: missing columns: {', '.join(sorted(missing))}")
-        if len(fields) != len(set(fields)) or set(fields) & set(SCORE_FIELDS):
-            raise ValueError(f"{path}: duplicate headers or existing COMET columns.")
-        rows = list(reader)
-    if not rows:
-        raise ValueError(f"{path}: no translations to score.")
+    fields, rows = read_csv(path, REQUIRED_FIELDS, reserved_fields=SCORE_FIELDS)
 
     seen = set()
     samples, indices, excluded = [], [], {}
     for index, row in enumerate(rows):
         label = f"{path}: row {index + 2}"
-        if None in row or any(value is None for value in row.values()):
-            raise ValueError(f"{label}: malformed CSV row.")
         key = (row["model"].strip(), row["id"].strip())
         if all(key):
             if key in seen:

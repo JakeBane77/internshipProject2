@@ -6,15 +6,17 @@ import json
 import sys
 from datetime import datetime
 from functools import partial
+from http.client import HTTPException
 from pathlib import Path
 from time import perf_counter
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from promptInstructions import (
     COMPLETION_EXAMPLES, INSTRUCTION, INSTRUCTION_VARIANTS,
     format_source_message, instruction_name,
 )
+from src.csv_io import read_csv
 
 
 ROOT = Path(__file__).resolve().parent
@@ -68,9 +70,12 @@ def request_json(url, payload=None, timeout=300):
         with urlopen(request, timeout=timeout) as response:
             return json.load(response)
     except HTTPError as error:
-        detail = error.read().decode("utf-8", errors="replace")
+        try:
+            detail = error.read().decode("utf-8", errors="replace")
+        except (OSError, HTTPException) as read_error:
+            detail = f"Could not read error response: {read_error}"
         raise RuntimeError(f"LM Studio HTTP {error.code}: {detail}") from error
-    except (URLError, TimeoutError) as error:
+    except (OSError, HTTPException) as error:
         raise RuntimeError(f"Cannot reach LM Studio at {url}: {error}") from error
 
 
@@ -91,18 +96,13 @@ def loaded_model(base_url, timeout):
 
 
 def read_examples(path):
-    with path.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
-        required = {"id", "source", "reference"}
-        if not required.issubset(reader.fieldnames or []):
-            raise ValueError(f"Input CSV must contain these columns: {sorted(required)}")
-        rows = list(reader)
-    if not rows:
-        raise ValueError("Input CSV has no test phrases.")
+    _, rows = read_csv(path, {"id", "source", "reference"})
     seen = set()
     for row in rows:
         if not row.get("id", "").strip() or not row.get("source", "").strip():
             raise ValueError("Each input row needs a nonempty id and source.")
+        if row["id"] != row["id"].strip():
+            raise ValueError(f"Input IDs must not have surrounding whitespace: {row['id']!r}")
         if row["id"] in seen:
             raise ValueError(f"Duplicate input id: {row['id']}")
         seen.add(row["id"])
@@ -123,7 +123,7 @@ def main(argv=None, *, tilde_only=False):
     )
     parser.add_argument("--input", type=Path, default=ROOT / "data" / "sample.csv")
     parser.add_argument("--output", type=Path, help="New output CSV path; existing files are preserved")
-    parser.add_argument("--max-tokens", type=int, help="Output limit (default: TildeOpen 512, other models 256)")
+    parser.add_argument("--max-tokens", type=int, help="Output limit (default: 256; TildeOpen default defined in testTildeOpen.py)")
     parser.add_argument("--timeout", type=float, default=300, help="Timeout per HTTP request in seconds")
     args = parser.parse_args(argv)
     if (args.max_tokens is not None and args.max_tokens <= 0) or args.timeout <= 0:

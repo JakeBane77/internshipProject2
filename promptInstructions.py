@@ -5,6 +5,7 @@ TildeOpen uses its separate completion template instead of a chat instruction.
 """
 
 import json
+from dataclasses import dataclass
 
 
 BASIC_INSTRUCTION = (
@@ -144,24 +145,31 @@ FINAL_CHECK_INSTRUCTION = (
     "Correct any violation before responding. Return only the final text, not this checklist."
 )
 
-INSTRUCTION_VARIANTS = {
-    "basic": BASIC_INSTRUCTION,
-    "professional": PROFESSIONAL_INSTRUCTION,
-    "ui": UI_INSTRUCTION,
-    "injection_resistant": INJECTION_RESISTANT_INSTRUCTION,
-    "strict_json": STRICT_JSON_INSTRUCTION,
-    "contrastive": CONTRASTIVE_INSTRUCTION,
-    "lithuanian_guard": LITHUANIAN_GUARD_INSTRUCTION,
-    "final_check": FINAL_CHECK_INSTRUCTION,
-}
+@dataclass(frozen=True)
+class InstructionPreset:
+    text: str
+    source_format: str = "raw"
 
-JSON_SOURCE_INSTRUCTIONS = (
-    INJECTION_RESISTANT_INSTRUCTION,
-    STRICT_JSON_INSTRUCTION,
-    CONTRASTIVE_INSTRUCTION,
-    LITHUANIAN_GUARD_INSTRUCTION,
-    FINAL_CHECK_INSTRUCTION,
-)
+    def __post_init__(self):
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise ValueError("An instruction preset needs nonempty text.")
+        if self.source_format not in {"raw", "json"}:
+            raise ValueError("Instruction source_format must be raw or json.")
+
+
+# Register each preset once, including how its source input must be encoded.
+INSTRUCTION_PRESETS = {
+    "basic": InstructionPreset(BASIC_INSTRUCTION),
+    "professional": InstructionPreset(PROFESSIONAL_INSTRUCTION),
+    "ui": InstructionPreset(UI_INSTRUCTION),
+    "injection_resistant": InstructionPreset(INJECTION_RESISTANT_INSTRUCTION, "json"),
+    "strict_json": InstructionPreset(STRICT_JSON_INSTRUCTION, "json"),
+    "contrastive": InstructionPreset(CONTRASTIVE_INSTRUCTION, "json"),
+    "lithuanian_guard": InstructionPreset(LITHUANIAN_GUARD_INSTRUCTION, "json"),
+    "final_check": InstructionPreset(FINAL_CHECK_INSTRUCTION, "json"),
+}
+# Keep the existing name-to-text interface for CLI choices and experiment scripts.
+INSTRUCTION_VARIANTS = {name: preset.text for name, preset in INSTRUCTION_PRESETS.items()}
 
 # The current baseline remains selected. Use --instruction NAME to test a variant.
 # This is prompt-level mitigation, not a guarantee for every model or attack.
@@ -170,12 +178,13 @@ INSTRUCTION = INJECTION_RESISTANT_INSTRUCTION
 
 def instruction_name(instruction):
     """Return a stable preset label, or custom for a user-defined instruction."""
-    return next((name for name, value in INSTRUCTION_VARIANTS.items() if value == instruction), "custom")
+    return next((name for name, preset in INSTRUCTION_PRESETS.items() if preset.text == instruction), "custom")
 
 
 def format_source_message(source, instruction):
     """Quote source data for JSON presets; preserve raw input for other presets."""
-    if instruction in JSON_SOURCE_INSTRUCTIONS:
+    preset = INSTRUCTION_PRESETS.get(instruction_name(instruction))
+    if preset is not None and preset.source_format == "json":
         return json.dumps({"source_text": source}, ensure_ascii=False)
     return source
 

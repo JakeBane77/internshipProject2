@@ -1,9 +1,7 @@
 """Run instruction variants sequentially, score with COMET, and report results."""
 
 import argparse
-import csv
 import hashlib
-import html
 import json
 import math
 import os
@@ -20,6 +18,9 @@ from time import perf_counter
 import promptInstructions as prompts
 import runComet as comet_runner
 import test as translation_runner
+from src.csv_io import read_csv as read_validated_csv
+from src.preservation import html_tag_sequence
+from src.reporting import save_checkpoint, save_reports
 
 
 ROOT = Path(__file__).resolve().parent
@@ -31,52 +32,7 @@ DEFAULT_INSTRUCTIONS = (
     "LITHUANIAN_GUARD_INSTRUCTION",
     "FINAL_CHECK_INSTRUCTION",
 )
-SUMMARY_FIELDS = [
-    "run_number", "instruction_variant", "status", "model", "total_segments",
-    "result_rows", "successful_segments", "failed_segments", "success_rate",
-    "avg_prompt_time_seconds", "median_prompt_time_seconds", "p95_prompt_time_seconds",
-    "min_prompt_time_seconds", "max_prompt_time_seconds", "avg_successful_prompt_time_seconds",
-    "translation_wall_seconds", "successful_segments_per_second", "scored_segments",
-    "comet_coverage", "mean_comet_score", "comet_system_score", "comet_score_stddev",
-    "min_comet_score", "min_comet_score_ids", "max_comet_score", "common_set_mean_comet",
-    "placeholder_cases", "placeholder_preservation_rate", "html_cases", "html_preservation_rate",
-]
-STATISTIC_DEFINITIONS = {
-    "run_number": ("Run", "Execution order of this instruction test. Repeated instructions are separate numbered runs."),
-    "instruction_variant": ("Instruction", "The instruction preset used to build the model's translation prompt."),
-    "status": ("Status", "Execution status. Completed means the test and scoring finished; it does not mean every translation is correct."),
-    "model": ("Model", "The LM Studio model selected for the workflow. Per-segment records also retain the model ID returned by the server."),
-    "total_segments": ("Total segments", "Number of input IDs expected in this run, or in the displayed category."),
-    "result_rows": ("Result rows", "Number of input IDs with a saved translation response, including responses recorded as errors."),
-    "successful_segments": ("Success", "Complete, nonempty translations without a recorded request error, shown as successful / expected inputs. This is completion, not a quality grade."),
-    "failed_segments": ("Failed segments", "Expected inputs with a missing, empty, unfinished or error response."),
-    "success_rate": ("Success rate", "Successful translations divided by expected inputs. Stored from 0 to 1; for example, 0.95 means 95%."),
-    "avg_prompt_time_seconds": ("Avg request (s)", "Arithmetic mean of recorded request times, including failed attempts with a timing. Includes HTTP/server queueing, prompt processing and generation; excludes missing measurements."),
-    "median_prompt_time_seconds": ("Median request (s)", "Middle recorded request time after sorting. Half the measured requests were at or below this duration."),
-    "p95_prompt_time_seconds": ("P95 (s)", "95th-percentile recorded request time, using linear interpolation. If P95 is 3 seconds, roughly 95% of measured requests finished within 3 seconds and the slowest 5% took longer. It is not the maximum."),
-    "min_prompt_time_seconds": ("Fastest request (s)", "Shortest recorded request duration, including any timed error response."),
-    "max_prompt_time_seconds": ("Slowest request (s)", "Longest recorded request duration, including any timed error response."),
-    "avg_successful_prompt_time_seconds": ("Avg successful request (s)", "Mean request duration using only complete, nonempty, error-free translations."),
-    "translation_wall_seconds": ("Translation wall time (s)", "Elapsed time for the test.py process, including startup and result writing. COMET scoring is measured separately."),
-    "successful_segments_per_second": ("Throughput (segments/s)", "Successful translations divided by translation-process wall time. Higher means more completed translations per second."),
-    "scored_segments": ("Scored", "Number of translations with a valid COMET score. Failed, incomplete or otherwise excluded rows are not counted."),
-    "comet_coverage": ("COMET coverage", "Scored inputs divided by all expected inputs. Stored from 0 to 1; low coverage means the mean describes only part of the dataset."),
-    "mean_comet_score": ("COMET mean", "Arithmetic mean of valid segment-level COMET scores. Higher generally indicates better translation quality for the same checkpoint and references; this is not an accuracy percentage."),
-    "comet_system_score": ("COMET system score", "Aggregate score returned by COMET for the valid translations in this run."),
-    "comet_score_stddev": ("COMET score standard deviation", "Population standard deviation across scored segments. A larger value means segment scores vary more; it is not confidence in the mean or variation across repeated runs."),
-    "min_comet_score": ("Lowest COMET", "Smallest valid segment score in this run or category. Unscored rows are excluded; they are not assigned zero."),
-    "min_comet_score_ids": ("Lowest-score IDs", "Input IDs tied for the smallest COMET score at full precision. Leading zeros are retained. The CSV stores the IDs as a JSON array."),
-    "max_comet_score": ("Highest COMET", "Largest valid segment score in this run or category."),
-    "common_set_mean_comet": ("Common-set mean", "Mean COMET score restricted to IDs that received a score in every instruction run. This compares the same inputs when score coverage differs. Unavailable if no IDs are shared."),
-    "placeholder_cases": ("Placeholder cases", "Number of source segments containing placeholders that require an exact preservation check."),
-    "placeholder_preservation_rate": ("Placeholder preservation", "Fraction of applicable source segments whose complete translation preserves every placeholder and its count. Failed translations count as failures. Unavailable when there are no applicable inputs."),
-    "html_cases": ("HTML cases", "Number of source segments containing HTML tags checked by the report."),
-    "html_preservation_rate": ("HTML preservation", "Fraction of applicable source segments whose complete translation preserves the exact tag/attribute sequence. Failed translations count as failures. This does not grade the translated prose."),
-}
-COLUMN_EXPLANATIONS = {label: description for label, description in STATISTIC_DEFINITIONS.values()}
-COLUMN_EXPLANATIONS["Category"] = "Input segment group from the CSV category column. Statistics in this row apply only to that group."
 PLACEHOLDER = re.compile(r"\{\{[^{}]+\}\}|\{[A-Za-z_]\w*\}|(?<!\w):[A-Za-z_]\w*")
-HTML_TAG = re.compile(r"</?[A-Za-z][^>]*>")
 
 
 def resolve_instruction(name):
@@ -87,7 +43,7 @@ def resolve_instruction(name):
         raise ValueError(f"Unknown instruction: {name}. Use --list-instructions.")
     variant = prompts.instruction_name(instruction)
     if variant == "custom":
-        raise ValueError(f"Register {name} in promptInstructions.INSTRUCTION_VARIANTS first.")
+        raise ValueError(f"Register {name} in promptInstructions.INSTRUCTION_PRESETS first.")
     return variant, instruction
 
 
@@ -121,14 +77,7 @@ def run_command(command, log_path):
 
 
 def read_csv(path):
-    with path.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
-        fields = reader.fieldnames or []
-        if len(fields) != len(set(fields)):
-            raise ValueError(f"Duplicate headers in {path}")
-        rows = list(reader)
-    if any(None in row or any(value is None for value in row.values()) for row in rows):
-        raise ValueError(f"Malformed CSV: {path}")
+    _, rows = read_validated_csv(path, allow_empty=True)
     return rows
 
 
@@ -200,7 +149,7 @@ def collect_statistics(run, inputs, folder):
                 raise ValueError(f"Invalid translation received a score for {identifier}")
             scores.append(score)
         source_placeholders = Counter(PLACEHOLDER.findall(original["source"]))
-        source_tags = HTML_TAG.findall(original["source"])
+        source_tags = html_tag_sequence(original["source"])
         prediction = row.get("prediction", "") if row else ""
         segment = {
             "id": identifier, "category": original.get("category", "") or "uncategorized",
@@ -209,7 +158,7 @@ def collect_statistics(run, inputs, folder):
             "comet_score": score,
             "comet_error": score_row.get("comet_error", "") if score_row else "Not scored",
             "placeholder_match": (successful and Counter(PLACEHOLDER.findall(prediction)) == source_placeholders) if source_placeholders else None,
-            "html_match": (successful and HTML_TAG.findall(prediction) == source_tags) if source_tags else None,
+            "html_match": (successful and html_tag_sequence(prediction) == source_tags) if source_tags else None,
         }
         segments.append(segment)
         categories[segment["category"]].append(segment)
@@ -252,89 +201,19 @@ def collect_statistics(run, inputs, folder):
     run["statistics"], run["segments"] = statistics, segments
 
 
-def save_reports(report, folder):
-    report["column_explanations"] = COLUMN_EXPLANATIONS
-    report["statistic_definitions"] = {
-        field: {"column": label, "description": description}
-        for field, (label, description) in STATISTIC_DEFINITIONS.items()
-    }
-    runs = report["runs"]
-    scored_sets = [{s["id"] for s in run.get("segments", []) if s["comet_score"] is not None} for run in runs]
-    common = set.intersection(*scored_sets) if scored_sets else set()
-    report["common_scored_ids"] = sorted(common)
-    for run in runs:
-        values = [s["comet_score"] for s in run.get("segments", []) if s["id"] in common]
-        run.setdefault("statistics", {})["common_set_mean_comet"] = fmean(values) if values else None
-    (folder / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    with (folder / "summary.csv").open("w", encoding="utf-8-sig", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=SUMMARY_FIELDS, extrasaction="ignore")
-        writer.writeheader()
-        for run in runs:
-            row = {**run, **run.get("statistics", {})}
-            row["min_comet_score_ids"] = json.dumps(row.get("min_comet_score_ids", []), ensure_ascii=False)
-            writer.writerow(row)
-    def cell(value):
-        if value is None:
-            return "—"
-        if isinstance(value, float):
-            return f"{value:.4f}"
-        return html.escape(str(value)).replace("|", "\\|").replace("\n", " ").replace("[", "\\[")
-    lines = [
-        "# Translation benchmark report", "",
-        f"Status: **{cell(report['status'])}**", "",
-        f"Model: {cell(report['model'])}", "",
-        f"Input: {cell(report['input_file'])} ({report['input_segments']} segments; snapshot: [input.csv](input.csv)).", "",
-        "| Run | Instruction | Status | Success | Avg request (s) | P95 (s) | COMET mean | Lowest COMET | Lowest-score IDs | Scored | Common-set mean |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for run in runs:
-        stats = run.get("statistics", {})
-        values = [run["run_number"], run["instruction_variant"], run["status"],
-                  f"{stats.get('successful_segments', 0)}/{report['input_segments']}",
-                  stats.get("avg_prompt_time_seconds"), stats.get("p95_prompt_time_seconds"),
-                  stats.get("mean_comet_score"), stats.get("min_comet_score"),
-                  ", ".join(stats.get("min_comet_score_ids", [])) or None,
-                  stats.get("scored_segments", 0), stats.get("common_set_mean_comet")]
-        lines.append("| " + " | ".join(cell(value) for value in values) + " |")
-    lines.extend(["", f"Common scored IDs across every run: **{len(common)}**.", "",
-                  "Request time includes HTTP/server queueing, prompt processing and translation generation. It is not a separate prefill or first-token measurement.", "",
-                  "COMET means exclude unscored rows and are not accuracy percentages. Compare score coverage and common-set means alongside overall means. Tests run in the selected order; initial requests may include model loading or warm-up.", "",
-                  "Placeholder checks compare exact placeholder counts. HTML checks compare exact tag/attribute sequences on applicable source rows; they do not measure translation quality or prove injection resistance.", ""])
-    if report.get("error"):
-        lines.extend([f"Workflow error: {cell(report['error'])}", ""])
-    if report.get("html_export", {}).get("status") == "failed":
-        lines.extend([f"HTML export error: {cell(report['html_export']['error'])}. The Markdown, CSV and JSON reports remain available.", ""])
-    for run in runs:
-        lines.extend([f"## Run {run['run_number']}: {cell(run['instruction_variant'])}", "",
-                      f"[Translations]({run['translation_csv']}) · [Test log]({run['test_log']})", ""])
-        if run.get("scored_csv"):
-            lines.extend([f"[COMET scores]({run['scored_csv']}) · [COMET summary]({run['comet_summary']})", ""])
-        if run.get("error"):
-            lines.extend([f"Error: {cell(run['error'])}", ""])
-        lines.extend(["| Category | Success | Scored | Avg request (s) | COMET mean | Lowest COMET | Lowest-score IDs |",
-                      "| --- | --- | --- | --- | --- | --- | --- |"])
-        for category, stats in run.get("statistics", {}).get("by_category", {}).items():
-            values = [category, f"{stats['successful_segments']}/{stats['total_segments']}", stats["scored_segments"],
-                      stats["avg_prompt_time_seconds"], stats["mean_comet_score"], stats.get("min_comet_score"),
-                      ", ".join(stats.get("min_comet_score_ids", [])) or None]
-            lines.append("| " + " | ".join(cell(value) for value in values) + " |")
-        lines.append("")
-    lines.extend(["## Column guide", "",
-                  "Times are in seconds. A dash means no measurement or score is available; it does not mean zero.", "",
-                  "| Column / statistic | Meaning | CSV / JSON field |",
-                  "| --- | --- | --- |"])
-    for field, (label, description) in STATISTIC_DEFINITIONS.items():
-        lines.append(f"| {cell(label)} | {cell(description)} | {cell(field)} |")
-    lines.extend([f"| Category | {cell(COLUMN_EXPLANATIONS['Category'])} | category |", ""])
-    (folder / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 def finalize_reports(report, folder, create_html=True, started=None):
     """Export once after final statistics; retain usable reports if HTML fails."""
     folder = Path(folder).resolve()
     report["html_export"] = {"status": "pending" if create_html else "disabled"}
     save_reports(report, folder)
     destination = None
+
+    def export_failed(error):
+        report["html_export"] = {"status": "failed", "error": str(error)}
+        if report["status"] == "completed":
+            report["status"] = "partial"
+        print(f"HTML export failed: {error}", file=sys.stderr, flush=True)
+
     if create_html:
         try:
             from HTMLmaker import export_report
@@ -345,17 +224,19 @@ def finalize_reports(report, folder, create_html=True, started=None):
                 "copied_files": copied, "unavailable_links": unavailable,
             }
         except Exception as error:
-            report["html_export"] = {"status": "failed", "error": str(error)}
-            if report["status"] == "completed":
-                report["status"] = "partial"
-            print(f"HTML export failed: {error}", file=sys.stderr, flush=True)
+            export_failed(error)
     if started is not None:
         report["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
         report["workflow_wall_seconds"] = perf_counter() - started
     save_reports(report, folder)
-    if destination is not None:
-        shutil.copy2(folder / "report.json", destination.parent / "assets" / "report.json")
-        print(f"HTML report: {destination}", flush=True)
+    if report["html_export"]["status"] == "created":
+        try:
+            for filename in ("report.json", "report.md"):
+                shutil.copy2(folder / filename, destination.parent / "assets" / filename)
+            print(f"HTML report: {destination}", flush=True)
+        except Exception as error:
+            export_failed(error)
+            save_reports(report, folder)
     return report["html_export"]["status"] != "failed"
 
 
@@ -428,7 +309,7 @@ def main(argv=None):
             "test_log": f"logs/{stem}.log",
         })
     print(f"Workflow folder: {folder}", flush=True)
-    save_reports(report, folder)
+    save_checkpoint(report, folder)
     return_code = 1
     try:
         print("Checking local evaluation/report dependencies before translation tests...", flush=True)
@@ -453,7 +334,7 @@ def main(argv=None):
             print(f"\nRun {run['run_number']}/{len(selections)}: {run['instruction_variant']}", flush=True)
             run["command"] = command
             run["status"] = "translating"
-            save_reports(report, folder)
+            save_checkpoint(report, folder)
             try:
                 code, wall = run_command(command, folder / run["test_log"])
                 run["test_exit_code"], run["translation_wall_seconds"] = code, wall
@@ -463,7 +344,7 @@ def main(argv=None):
                 eligible.append(run)
             except Exception as error:
                 run["status"], run["error"] = "translation_failed", str(error)
-            save_reports(report, folder)
+            save_checkpoint(report, folder)
         if hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest() != prompt_hash:
             raise RuntimeError("promptInstructions.py changed during testing; prompt comparisons are inconclusive.")
         if eligible:

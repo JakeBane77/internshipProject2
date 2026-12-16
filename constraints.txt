@@ -1,0 +1,5 @@
+# Optional packages already present in some evaluation environments.
+# These bounds keep them compatible with COMET 2.2.7's NumPy <2 and protobuf <5.
+# Constraints do not install these packages in a fresh environment.
+contourpy<1.4
+streamlit<1.61

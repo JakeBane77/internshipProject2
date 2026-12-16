@@ -1,5 +1,4 @@
-# Used when the model configuration loader is implemented.
-PyYAML>=6.0,<7.0
+-c constraints.txt
 
 # Local reference-based translation evaluation.
 unbabel-comet==2.2.7
@@ -9,5 +8,5 @@ setuptools>=70,<81
 # Portable HTML exports of Markdown benchmark reports.
 markdown-it-py>=4,<5
 
-# Add and pin the inference runtime after the four models are selected.
-# Install a CUDA-enabled PyTorch build appropriate for the local GPU.
+# Translation runs in LM Studio; no Python inference runtime is required.
+# For GPU COMET scoring, install a CUDA-enabled PyTorch build for the local GPU.
