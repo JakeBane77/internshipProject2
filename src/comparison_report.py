@@ -5,6 +5,7 @@ import json
 
 from export_html import STYLE
 from src.benchmark_reports import COLUMN_EXPLANATIONS
+from src.classification import REPORT_SCOPES
 
 
 EXPLANATIONS = {
@@ -42,7 +43,7 @@ def table(headers, rows, identifier):
     return f'<div class="table-wrap"><table id="{identifier}"><thead><tr>{headings}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
 
 
-def comparison_tables(report, *, prompts=False):
+def comparison_tables(report, *, prompts=False, classification="combined"):
     performance, pairs, categories = [], [], []
     for entry in report["entries"]:
         group = entry.get("prompt_group") if prompts else entry["group"]
@@ -91,6 +92,8 @@ def comparison_tables(report, *, prompts=False):
                 number(scores["score_a"]), number(scores["score_b"]), number(scores["delta_a_minus_b"]), "—",
             ]))
     suffix = "-prompts" if prompts else ""
+    if classification != "combined":
+        suffix += "-" + classification
     performance_table = table(["Entry", "Model", "Instruction", "Status", "Rank", "Success", "Scored", "COMET mean",
                                "Shared-ID COMET", "Shared IDs", "Lowest COMET", "Lowest IDs", "Avg request (s)", "P95 (s)",
                                "Placeholder preservation", "HTML preservation", "Lexically scored", "BLEU", "chrF++",
@@ -99,7 +102,7 @@ def comparison_tables(report, *, prompts=False):
     category_table = table(["Entry", "Model", "Instruction", "Category", "Total segments", "Scored", "COMET mean", "Lowest COMET", "Lowest IDs", "Avg request (s)", "Lexically scored", "BLEU", "chrF++"], categories, "categories" + suffix)
     dimension = "prompt" if prompts else "model"
     paired_section = "" if prompts else f'''<h2>Paired model comparisons</h2><p>Each pair uses its own shared scored IDs per metric. COMET uses segment means; BLEU and chrF++ are recomputed corpus scores, not sentence averages. Positive A − B favors A. Wins and ties apply only to COMET, without a significance threshold.</p>{paired_table}'''
-    return f'''<section data-view="{dimension}s" {'hidden' if prompts else ''}><h2>Performance comparison</h2>
+    return f'''<section data-view="{dimension}s" data-classification="{classification}" {'hidden' if prompts or classification != 'combined' else ''}><h2>{classification.title()} performance comparison</h2>
 <p>Shared-ID means use IDs scored by every entry that has scores in this group. Unscored entries remain visible but are excluded from that intersection and from rankings. A dash means unavailable. Preservation rates are fractions from 0 to 1.</p>{performance_table}
 {paired_section}
 <details><summary>Category performance</summary><p>Category means use each entry's available scores; compare coverage before interpreting differences. Small categories may contain a single segment.</p>{category_table}</details></section>'''
@@ -108,8 +111,8 @@ def comparison_tables(report, *, prompts=False):
 def render_comparison(report):
     models = sorted({entry["model"] for entry in report["entries"]})
     default_prompt_view = len(models) < 2 and bool(report["prompt_groups"])
-    model_tables = comparison_tables(report)
-    prompt_tables = comparison_tables(report, prompts=True)
+    tables = "".join(comparison_tables(report if scope == "combined" else report["classification_views"][scope], prompts=prompts, classification=scope)
+                     for scope in REPORT_SCOPES for prompts in (False, True))
     controls = "".join(f'<label><input class="model-choice" type="checkbox" value="{escape(model)}" checked> {escape(model)}</label>' for model in models)
     notices = "".join(f"<li>{escape(notice)}</li>" for notice in report["notices"])
     definitions = "".join(f"<dt>{escape(label)}</dt><dd>{escape(description)}</dd>" for label, description in EXPLANATIONS.items())
@@ -139,6 +142,8 @@ dt{{font-weight:600}}dd{{margin-bottom:10px}}.notice{{border-left:4px solid #d99
 </style></head><body><main class="page"><header class="topbar"><div><div class="eyebrow">TRANSLATION BENCHMARK</div><h1>Model and prompt comparison</h1></div>
 <nav class="downloads"><a href="summary.csv" download>Model summary CSV</a><a href="prompt_summary.csv" download>Prompt summary CSV</a><a href="heatmaps.csv" download>Heatmap CSV</a><a href="segments.csv" download>Per-ID CSV</a><a href="comparison.json" download>Detailed JSON</a></nav></header>
 <p>{len(models)} models · {len(report['sources'])} saved workflows · {len(report['entries'])} instruction runs. Generated {escape(report['created_at_utc'])}.</p>
+<div class="controls"><label>Source classification <select id="classification-scope"><option value="normal">Normal</option><option value="injection">Injection</option><option value="combined" selected>Combined</option></select></label><p id="classification-details"></p>
+<p>Classification labels the source text being translated, independently of the instruction preset. This selection updates scores, common IDs, rankings, heatmaps, charts and tables. Empty subsets remain unavailable. Historical unlabeled rows appear only in Combined. Combined scores are recalculated from segments, not averaged from class scores.</p></div>
 <p>Compare different models using the same prompt, or different prompts using the same model. Groups require matching input IDs/text/references, COMET checkpoint, output limit, temperature and seed. Charts and rankings compare the selected group only. Model runtime, quantization and warm-up can still affect timing; these reports do not establish statistical significance.</p>
 <section id="model-prompt-heatmaps"><h2>Model × prompt heatmaps</h2>
 <p>Rows are models; columns are prompt definitions. These matrices show every selected model and prompt in a compatible experiment cohort. Each quality metric uses its own common IDs across all scored entries in the full matrix. Entries without scores do not contribute to the intersection. BLEU and chrF++ are recomputed corpus scores. Average request time uses common successful IDs with measured times, in seconds; it excludes scoring time.</p>
@@ -152,7 +157,7 @@ dt{{font-weight:600}}dd{{margin-bottom:10px}}.notice{{border-left:4px solid #d99
 <fieldset id="model-controls"><legend>Visible models</legend>{controls}</fieldset><fieldset id="prompt-controls" hidden><legend>Visible prompt definitions</legend><div id="prompt-choices"></div></fieldset><div class="legend" id="legend"></div></div>
 <details class="notice" {'open' if notices else ''}><summary>Workflow notes ({len(report['notices'])})</summary><ul>{notices or '<li>No workflow warnings.</li>'}</ul></details>
 <div class="charts">{chart_cards}</div><div class="toolbar"><input id="table-search" type="search" placeholder="Search tables by model, ID, category or status" aria-label="Search tables"><button id="print-report" type="button">Print / Save PDF</button></div>
-<article>{model_tables}{prompt_tables}<details><summary>Prompt definitions in this view</summary><div id="prompt-definitions"></div></details>
+<article>{tables}<details><summary>Prompt definitions in this view</summary><div id="prompt-definitions"></div></details>
 <details><summary>Column guide</summary><dl>{definitions}</dl></details></article>
 <footer>Source reports, snapshots, translations, scores and logs are copied under assets/. Scores are not accuracy percentages. No translation or COMET inference was run to create this comparison.</footer></main>
 <script id="comparison-data" type="application/json">{data}</script><script>{SCRIPT}</script></body></html>'''
@@ -161,7 +166,8 @@ dt{{font-weight:600}}dd{{margin-bottom:10px}}.notice{{border-left:4px solid #d99
 SCRIPT = r"""
 (() => {
   'use strict';
-  const data = JSON.parse(document.getElementById('comparison-data').textContent);
+  const report = JSON.parse(document.getElementById('comparison-data').textContent);
+  let data = report;
   const models = [...new Set(data.entries.map(row => row.model))].sort();
   const palette = ['#245bd7','#b44b22','#00816e','#8d46b8','#b47900','#287da1','#c23967'];
   const promptKeys = [...new Set(data.entries.map(row => row.instruction_sha256))].sort();
@@ -218,9 +224,10 @@ SCRIPT = r"""
   }
   function configureHeatmaps() {
     const select=document.getElementById('heatmap-group-choice');
+    select.replaceChildren();
     for(const group of data.heatmap_groups){const option=htmlNode('option',`${group.id} · dataset ${group.dataset.slice(0,8)} · ${group.comet_model} · max tokens ${group.max_tokens}`);option.value=group.id;select.append(option);}
     document.getElementById('heatmap-cohort-label').hidden=data.heatmap_groups.length<2;
-    select.addEventListener('change',drawHeatmaps);drawHeatmaps();
+    drawHeatmaps();
   }
   const ns = 'http://www.w3.org/2000/svg';
   function node(tag, attributes = {}, text = null) {
@@ -313,7 +320,7 @@ SCRIPT = r"""
     const visibleIds=new Set(entries.map(row=>row.id));
     const query=document.getElementById('table-search').value.toLocaleLowerCase();
     for(const section of document.querySelectorAll('[data-view]')) {
-      section.hidden=section.dataset.view!==document.getElementById('comparison-type').value;
+      section.hidden=section.dataset.view!==document.getElementById('comparison-type').value||section.dataset.classification!==document.getElementById('classification-scope').value;
       for(const row of section.querySelectorAll('tbody tr')) row.hidden=row.dataset.group!==group.id||!JSON.parse(row.dataset.entries).every(id=>visibleIds.has(id))||!row.textContent.toLocaleLowerCase().includes(query);
     }
     const legend=document.getElementById('legend');legend.replaceChildren();
@@ -344,6 +351,15 @@ SCRIPT = r"""
     configureGroup();
   }
   document.getElementById('comparison-type').addEventListener('change',configureView);
+  document.getElementById('heatmap-group-choice').addEventListener('change',drawHeatmaps);
+  function configureClassification() {
+    const scope=document.getElementById('classification-scope').value;
+    data=scope==='combined' ? report : report.classification_views[scope];
+    const sizes=[...new Set(data.entries.map(entry=>entry.statistics.total_segments))];
+    document.getElementById('classification-details').textContent=`${scope[0].toUpperCase()+scope.slice(1)}: ${sizes.length===1 ? sizes[0]+' expected source IDs per run' : 'input counts vary by dataset; see each heatmap cohort'}. Dataset classification does not change the prompt sent to the model.`;
+    configureHeatmaps();configureView();
+  }
+  document.getElementById('classification-scope').addEventListener('change',configureClassification);
   document.getElementById('group-choice').addEventListener('change',configureGroup);
   document.querySelectorAll('.model-choice').forEach(input=>input.addEventListener('change',refresh));
   document.getElementById('table-search').addEventListener('input',refresh);
@@ -355,6 +371,6 @@ SCRIPT = r"""
     rows.sort((a,b)=>{const first=a.cells[index].textContent.trim(),second=b.cells[index].textContent.trim();if(first==='—'||second==='—')return first===second?0:first==='—'?1:-1;const numeric=first!==''&&second!==''&&Number.isFinite(Number(first))&&Number.isFinite(Number(second));return(numeric?Number(first)-Number(second):first.localeCompare(second,undefined,{numeric:true}))*(ascending?1:-1);});
     table.tBodies[0].append(...rows);
   });
-  configureHeatmaps();configureView();
+  configureClassification();
 })();
 """

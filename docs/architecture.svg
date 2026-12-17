@@ -19,8 +19,8 @@
 
   <rect x="50" y="125" width="305" height="92" class="box input"/>
   <text x="70" y="154" class="heading">Dataset CSV</text>
-  <text x="70" y="180" class="body">ID, category, English source</text>
-  <text x="70" y="201" class="body">and Lithuanian reference</text>
+  <text x="70" y="180" class="body">ID, classification, category</text>
+  <text x="70" y="201" class="body">English source and LT reference</text>
   <rect x="395" y="125" width="305" height="92" class="box input"/>
   <text x="415" y="154" class="heading">prompts.py + CLI settings</text>
   <text x="415" y="180" class="body">Instruction presets, model selection,</text>
@@ -65,7 +65,7 @@
 
   <rect x="50" y="715" width="650" height="88" class="box python"/>
   <text x="70" y="745" class="heading">5. src/benchmark_runtime.py — statistics</text>
-  <text x="70" y="772" class="body">Join by ID: quality, coverage, request times and preservation.</text>
+  <text x="70" y="772" class="body">Normal / injection / combined: quality, timing and preservation.</text>
   <text x="70" y="792" class="small">Unavailable scores stay missing; corpus scores are not sentence averages.</text>
   <path d="M 375 803 V 837" class="arrow"/>
 

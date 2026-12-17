@@ -12,6 +12,7 @@ from time import perf_counter
 
 import sacrebleu
 from sacrebleu.metrics import BLEU, CHRF
+from src.classification import CLASSIFICATIONS, classification_of
 
 
 ROOT = Path(__file__).resolve().parent
@@ -140,6 +141,12 @@ def score_file(input_path, output_dir, *, stem=None, force=False):
                             for model in sorted({row["model"] for row in rows})},
                "by_category": {category: corpus_scores(row for row in valid if row.get("category", "") == category)
                                for category in sorted({row.get("category", "") for row in rows})},
+               "by_classification": {label: {
+                   "total_segments": sum(classification_of(row) == label for row in rows),
+                   "scored_segments": sum(classification_of(row) == label for row in valid),
+                   **corpus_scores(row for row in valid if classification_of(row) == label)}
+                   for label in (*CLASSIFICATIONS, "unclassified")
+                   if label in CLASSIFICATIONS or any(classification_of(row) == label for row in rows)},
                "scored_file": output_path.name}
     with output_path.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields + SCORE_FIELDS)

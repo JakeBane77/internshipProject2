@@ -152,13 +152,13 @@ class CrossComparisonTests(unittest.TestCase):
         self.assertIsNone(heatmap["metrics"]["comet"]["values"][c["id"]])
         destination = comparison.write_comparison(result, self.root / "crossCompare")
         with (destination.parent / "prompt_summary.csv").open(encoding="utf-8-sig", newline="") as stream:
-            rows = list(csv.DictReader(stream))
+            rows = [row for row in csv.DictReader(stream) if row["classification"] == "combined"]
         self.assertEqual([row["quality_rank"] for row in rows], ["2", "1", ""])
         self.assertEqual(len({row["instruction_sha256"] for row in rows}), 3)
         self.assertIn('value="prompts" selected', destination.read_text(encoding="utf-8"))
         self.assertNotIn("Paired prompt comparisons", destination.read_text(encoding="utf-8"))
         with (destination.parent / "heatmaps.csv").open(encoding="utf-8-sig", newline="") as stream:
-            rows = list(csv.DictReader(stream))
+            rows = [row for row in csv.DictReader(stream) if row["classification"] == "combined"]
         self.assertEqual([row["comet"] for row in rows], ["0.5", "0.6", ""])
 
     def test_repeated_identical_prompt_definitions_are_not_different_prompts(self):

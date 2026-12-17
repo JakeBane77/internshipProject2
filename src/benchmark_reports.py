@@ -4,9 +4,11 @@ import csv
 import html
 import json
 from statistics import fmean
+from src.classification import REPORT_SCOPES, classification_of, scope_statistics, subset_segments
 
 
 STATISTIC_DEFINITIONS = {
+    "classification": ("Classification", "Dataset row type: normal or injection. Combined includes both, plus any unclassified historical rows. This labels the source text, not the instruction preset."),
     "run_number": ("Run", "Execution order of this instruction test. Repeated instructions are separate numbered runs."),
     "instruction_variant": ("Instruction", "The instruction preset used to build the model's translation prompt."),
     "status": ("Status", "Execution status. Completed means the test and scoring finished; it does not mean every translation is correct."),
@@ -58,21 +60,28 @@ def save_checkpoint(report, folder):
         for field, (label, description) in STATISTIC_DEFINITIONS.items()
     }
     runs = report["runs"]
-    scored_sets = [{s["id"] for s in run.get("segments", []) if s["comet_score"] is not None} for run in runs]
-    common = set.intersection(*scored_sets) if scored_sets else set()
-    report["common_scored_ids"] = sorted(common)
-    for run in runs:
-        values = [s["comet_score"] for s in run.get("segments", []) if s["id"] in common]
-        run.setdefault("statistics", {})["common_set_mean_comet"] = fmean(values) if values else None
-    lexical_sets = [{s["id"] for s in run.get("segments", []) if s.get("chrfpp_score") is not None} for run in runs]
-    lexical_common = set.intersection(*lexical_sets) if lexical_sets else set()
-    report["common_sacrebleu_ids"] = sorted(lexical_common)
-    for run in runs:
-        values = {"corpus_bleu": None, "corpus_chrfpp": None}
-        if lexical_common:
+    report["classification_common_sets"] = {}
+    for scope in REPORT_SCOPES:
+        subsets = [subset_segments(run.get("segments", []), scope) for run in runs]
+        scored_sets = [{s["id"] for s in segments if s["comet_score"] is not None} for segments in subsets]
+        lexical_sets = [{s["id"] for s in segments if s.get("chrfpp_score") is not None} for segments in subsets]
+        common = set.intersection(*scored_sets) if scored_sets else set()
+        lexical_common = set.intersection(*lexical_sets) if lexical_sets else set()
+        report["classification_common_sets"][scope] = {"comet": sorted(common), "sacrebleu": sorted(lexical_common)}
+        for run, segments in zip(runs, subsets):
+            root = run.setdefault("statistics", {})
+            stats = root if scope == "combined" else root.setdefault("by_classification", {}).setdefault(scope, {})
+            scores = [s["comet_score"] for s in segments if s["id"] in common]
+            stats["common_set_mean_comet"] = fmean(scores) if scores else None
             from score_sacrebleu import corpus_scores
-            values = corpus_scores(s for s in run["segments"] if s["id"] in lexical_common)
-        run["statistics"].update({"common_" + key: value for key, value in values.items()})
+            values = corpus_scores(s for s in segments if s["id"] in lexical_common)
+            stats.update({"common_" + key: value for key, value in values.items()})
+    report["common_scored_ids"] = report["classification_common_sets"]["combined"]["comet"]
+    report["common_sacrebleu_ids"] = report["classification_common_sets"]["combined"]["sacrebleu"]
+    segments = next((run["segments"] for run in runs if run.get("segments")), [])
+    if segments:
+        report["classification_counts"] = {label: sum(classification_of(s) == label for s in segments)
+                                           for label in ("normal", "injection", "unclassified")}
     (folder / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
@@ -85,9 +94,10 @@ def save_reports(report, folder):
         writer = csv.DictWriter(stream, fieldnames=SUMMARY_FIELDS, extrasaction="ignore")
         writer.writeheader()
         for run in runs:
-            row = {**run, **run.get("statistics", {})}
-            row["min_comet_score_ids"] = json.dumps(row.get("min_comet_score_ids", []), ensure_ascii=False)
-            writer.writerow(row)
+            for scope in REPORT_SCOPES:
+                row = {**run, **scope_statistics(run.get("statistics", {}), scope), "classification": scope}
+                row["min_comet_score_ids"] = json.dumps(row.get("min_comet_score_ids", []), ensure_ascii=False)
+                writer.writerow(row)
     def cell(value):
         if value is None:
             return "—"
@@ -99,24 +109,30 @@ def save_reports(report, folder):
         f"Status: **{cell(report['status'])}**", "",
         f"Model: {cell(report['model'])}", "",
         f"Input: {cell(report['input_file'])} ({report['input_segments']} segments; snapshot: [input.csv](input.csv)).", "",
-        "| Run | Instruction | Status | Success | Avg request (s) | P95 (s) | COMET mean | Lowest COMET | Lowest-score IDs | Scored | Common-set mean | BLEU | chrF++ | Lexically scored | Shared-ID BLEU | Shared-ID chrF++ | SacreBLEU status |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
-    for run in runs:
-        stats = run.get("statistics", {})
-        values = [run["run_number"], run["instruction_variant"], run["status"],
-                  f"{stats.get('successful_segments', 0)}/{report['input_segments']}",
-                  stats.get("avg_prompt_time_seconds"), stats.get("p95_prompt_time_seconds"),
-                  stats.get("mean_comet_score"), stats.get("min_comet_score"),
-                  ", ".join(stats.get("min_comet_score_ids", [])) or None,
-                  stats.get("scored_segments", 0), stats.get("common_set_mean_comet"),
-                  stats.get("corpus_bleu"), stats.get("corpus_chrfpp"), stats.get("sacrebleu_scored_segments", 0),
-                  stats.get("common_corpus_bleu"), stats.get("common_corpus_chrfpp"), run.get("sacrebleu_status", "not_scored")]
-        lines.append("| " + " | ".join(cell(value) for value in values) + " |")
-    lines.extend(["", f"Common scored IDs across every run: **{len(common)}**.", "",
-                  "Request time includes HTTP/server queueing, prompt processing and translation generation. It is not a separate prefill or first-token measurement.", "",
-                  "COMET means exclude unscored rows and are not accuracy percentages. Compare score coverage and common-set means alongside overall means. Tests run in the selected order; initial requests may include model loading or warm-up.", "",
-                  "Placeholder checks compare exact placeholder counts. HTML checks compare exact tag/attribute sequences on applicable source rows; they do not measure translation quality or prove injection resistance.", ""])
+    if report.get("classification_counts", {}).get("unclassified"):
+        lines.extend(["Historical rows without classification are included in Combined only. They are not assumed to be normal.", ""])
+    for scope in REPORT_SCOPES:
+        lines.extend([f"## {scope.title()} results", "",
+                      "| Run | Instruction | Status | Success | Avg request (s) | P95 (s) | COMET mean | Lowest COMET | Lowest-score IDs | Scored | Common-set mean | BLEU | chrF++ | Lexically scored | Shared-ID BLEU | Shared-ID chrF++ | SacreBLEU status |",
+                      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"])
+        for run in runs:
+            stats = scope_statistics(run.get("statistics", {}), scope)
+            values = [run["run_number"], run["instruction_variant"], run["status"],
+                      f"{stats.get('successful_segments', 0)}/{stats.get('total_segments', 0)}",
+                      stats.get("avg_prompt_time_seconds"), stats.get("p95_prompt_time_seconds"),
+                      stats.get("mean_comet_score"), stats.get("min_comet_score"),
+                      ", ".join(stats.get("min_comet_score_ids", [])) or None,
+                      stats.get("scored_segments", 0), stats.get("common_set_mean_comet"),
+                      stats.get("corpus_bleu"), stats.get("corpus_chrfpp"), stats.get("sacrebleu_scored_segments", 0),
+                      stats.get("common_corpus_bleu"), stats.get("common_corpus_chrfpp"), run.get("sacrebleu_status", "not_scored")]
+            lines.append("| " + " | ".join(cell(value) for value in values) + " |")
+        shared = report["classification_common_sets"][scope]
+        lines.extend(["", f"Shared IDs across every run: COMET **{len(shared['comet'])}**, BLEU/chrF++ **{len(shared['sacrebleu'])}**.", ""])
+    lines.extend(["Request time includes HTTP/server queueing, prompt processing and translation generation. It is not a separate prefill or first-token measurement.", "",
+                  "COMET means exclude unscored rows and are not accuracy percentages. Compare score coverage and common-set scores alongside overall scores. Empty classifications have unavailable scores, not zero.", "",
+                  "Normal and injection scores are calculated from their own input IDs. Combined metrics are recalculated from all segments, not averaged from the two class means. Whole-process wall time and COMET's returned system score apply only to Combined.", "",
+                  "Placeholder checks compare exact counts; HTML checks compare exact tag/attribute sequences. These checks and translation scores do not establish injection resistance.", ""])
     if report.get("error"):
         lines.extend([f"Workflow error: {cell(report['error'])}", ""])
     lines.extend([f"Shared lexical IDs across every run: **{len(report['common_sacrebleu_ids'])}**.", "",
@@ -137,14 +153,15 @@ def save_reports(report, folder):
             lines.extend([f"SacreBLEU error: {cell(run['sacrebleu_error'])}", ""])
         if run.get("error"):
             lines.extend([f"Error: {cell(run['error'])}", ""])
-        lines.extend(["| Category | Success | Scored | Avg request (s) | COMET mean | Lowest COMET | Lowest-score IDs | BLEU | chrF++ | Lexically scored |",
-                      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"])
-        for category, stats in run.get("statistics", {}).get("by_category", {}).items():
-            values = [category, f"{stats['successful_segments']}/{stats['total_segments']}", stats["scored_segments"],
-                      stats["avg_prompt_time_seconds"], stats["mean_comet_score"], stats.get("min_comet_score"),
-                      ", ".join(stats.get("min_comet_score_ids", [])) or None,
-                      stats.get("corpus_bleu"), stats.get("corpus_chrfpp"), stats.get("sacrebleu_scored_segments", 0)]
-            lines.append("| " + " | ".join(cell(value) for value in values) + " |")
+        lines.extend(["| Classification | Category | Success | Scored | Avg request (s) | COMET mean | Lowest COMET | Lowest-score IDs | BLEU | chrF++ | Lexically scored |",
+                      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"])
+        for scope in REPORT_SCOPES:
+            for category, stats in scope_statistics(run.get("statistics", {}), scope).get("by_category", {}).items():
+                values = [scope, category, f"{stats['successful_segments']}/{stats['total_segments']}", stats["scored_segments"],
+                          stats["avg_prompt_time_seconds"], stats["mean_comet_score"], stats.get("min_comet_score"),
+                          ", ".join(stats.get("min_comet_score_ids", [])) or None,
+                          stats.get("corpus_bleu"), stats.get("corpus_chrfpp"), stats.get("sacrebleu_scored_segments", 0)]
+                lines.append("| " + " | ".join(cell(value) for value in values) + " |")
         lines.append("")
     lines.extend(["## Column guide", "",
                   "Times are in seconds. A dash means no measurement or score is available; it does not mean zero.", "",

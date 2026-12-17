@@ -14,6 +14,7 @@ from pathlib import Path
 from statistics import fmean
 
 from src.csv_io import read_csv
+from src.classification import CLASSIFICATIONS, classification_of, validate_classifications
 
 
 ROOT = Path(__file__).resolve().parent
@@ -25,6 +26,7 @@ REQUIRED_FIELDS = {"id", "model", "source", "prediction", "reference"}
 def read_results(path, skip_invalid=False, *, allow_no_valid=False):
     """Validate rows before loading weights; retain excluded rows in the output."""
     fields, rows = read_csv(path, REQUIRED_FIELDS, reserved_fields=SCORE_FIELDS)
+    validate_classifications(fields, rows)
 
     seen = set()
     samples, indices, excluded = [], [], {}
@@ -101,10 +103,13 @@ def load_evaluator(model_name, requested_device, offline=False):
 def group_scores(rows, score_by_index, field):
     groups = defaultdict(lambda: {"total": 0, "scores": []})
     for index, row in enumerate(rows):
-        key = row.get(field, "").strip() or "unknown"
+        key = classification_of(row) if field == "classification" else row.get(field, "").strip() or "unknown"
         groups[key]["total"] += 1
         if index in score_by_index:
             groups[key]["scores"].append(score_by_index[index])
+    if field == "classification":
+        for key in CLASSIFICATIONS:
+            groups[key]
     return {
         key: {
             "total_segments": group["total"],
@@ -123,6 +128,7 @@ def segment_scores(rows, score_by_index, excluded):
             "id": row["id"],
             "model": row["model"],
             "category": row.get("category", ""),
+            "classification": classification_of(row),
             "comet_score": score_by_index.get(index),
             "comet_error": excluded.get(index, ""),
         }
@@ -227,6 +233,7 @@ def main(argv=None):
             "mean_score": fmean(scores),
             "by_model": group_scores(rows, score_by_index, "model"),
             "by_category": group_scores(rows, score_by_index, "category"),
+            "by_classification": group_scores(rows, score_by_index, "classification"),
             "segments": segment_scores(rows, score_by_index, excluded),
         }
         output.parent.mkdir(parents=True, exist_ok=True)

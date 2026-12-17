@@ -67,7 +67,7 @@ def main(argv=None):
     if args.timeout <= 0 or args.comet_batch_size <= 0 or (args.max_tokens is not None and args.max_tokens <= 0):
         parser.error("Token limits, timeout and batch size must be positive")
     selections = [(name, *resolve_instruction(name)) for name in args.instructions]
-    inputs = translation_runner.read_examples(args.input)
+    inputs = translation_runner.read_examples(args.input, require_classification=True)
     if any(not row.get("reference", "").strip() for row in inputs):
         parser.error("Every input row needs a Lithuanian reference for COMET scoring")
     model = args.model or translation_runner.loaded_model(args.base_url.rstrip("/"), args.timeout)
@@ -102,6 +102,7 @@ def main(argv=None):
         "comet_device_requested": args.comet_device, "comet_batch_size": args.comet_batch_size,
         "comet_offline": args.offline, "html_enabled": not args.no_html,
         "python_executable": sys.executable, "runs": [],
+        "classification_counts": {label: sum(row["classification"] == label for row in inputs) for label in ("normal", "injection")},
     }
     for index, (requested, variant, instruction) in enumerate(selections, 1):
         stem = f"{index:02}_{variant}"

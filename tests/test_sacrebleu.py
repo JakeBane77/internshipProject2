@@ -29,6 +29,7 @@ class SacreBLEUTests(unittest.TestCase):
         self.addCleanup(self.stderr.__exit__, None, None, None)
 
     def write(self, path, rows):
+        rows = [{"classification": "normal", **row} for row in rows]
         with path.open("w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
             writer.writeheader()
@@ -38,7 +39,7 @@ class SacreBLEUTests(unittest.TestCase):
         folder = self.root / name
         folder.mkdir()
         (folder / "translations").mkdir()
-        inputs = [{"id": f"{i:03}", "category": "ui" if i < 3 else "support",
+        inputs = [{"id": f"{i:03}", "classification": "normal", "category": "ui" if i < 3 else "support",
                    "source": f"English test {i}", "reference": ref}
                   for i, ref in enumerate(["Labas", "Tai yra ilgas lietuviskas bandymo sakinys.", "Aciu uz jusu pagalba siandien."], 1)]
         self.write(folder / "input.csv", inputs)

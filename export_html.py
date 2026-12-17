@@ -232,7 +232,7 @@ def render_markdown(source_text, copier, column_explanations=None):
     return parser.renderer.render(tokens, parser.options, {}), title, sections
 
 
-def benchmark_charts(metadata):
+def _benchmark_charts(metadata):
     """Render portable corpus-score charts when benchmark metadata is available."""
     if not isinstance(metadata, dict):
         return ""
@@ -253,7 +253,20 @@ def benchmark_charts(metadata):
             else:
                 marks.append(f'<text x="350" y="{y}">Unavailable</text>')
         sections.append(f'<section><h3>{title}</h3><svg viewBox="0 0 910 {height}" role="img" aria-label="{title}" style="width:100%;font:16px Segoe UI,Arial,sans-serif"><title>{title}</title>{"".join(marks)}<text x="350" y="{height - 5}">0</text><text x="800" y="{height - 5}">100</text></svg></section>')
-    return '<section><h2>Quality charts</h2><p>Corpus scores on the same lexically scored IDs across every run, on a 0 to 100 scale. Missing scores remain unavailable. These are not averages of sentence scores.</p>' + "".join(sections) + '</section>'
+    return '<p>Corpus scores on the same lexically scored IDs across every run, on a 0 to 100 scale. Missing scores remain unavailable. These are not averages of sentence scores.</p>' + "".join(sections)
+
+
+def benchmark_charts(metadata):
+    if not isinstance(metadata, dict) or not metadata.get("runs"):
+        return ""
+    from src.classification import REPORT_SCOPES
+    charts = []
+    for scope in REPORT_SCOPES:
+        runs = [{**run, "statistics": run.get("statistics", {}) if scope == "combined" else
+                 run.get("statistics", {}).get("by_classification", {}).get(scope, {})} for run in metadata["runs"]]
+        content = _benchmark_charts({"runs": runs}) or '<p>No scored inputs available for this classification.</p>'
+        charts.append(f'<section><h2>{scope.title()} quality charts</h2>{content}</section>')
+    return "".join(charts)
 
 
 def export_report(source, output_folder=None):

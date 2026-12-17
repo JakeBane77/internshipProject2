@@ -17,12 +17,13 @@ from prompts import (
     format_source_message, instruction_name,
 )
 from src.csv_io import read_csv
+from src.classification import validate_classifications
 
 
 ROOT = Path(__file__).resolve().parent
 
 OUTPUT_FIELDS = [
-    "id", "category", "model", "prompt_format", "instruction_variant", "source", "reference", "prediction",
+    "id", "classification", "category", "model", "prompt_format", "instruction_variant", "source", "reference", "prediction",
     "finish_reason", "elapsed_seconds", "error",
 ]
 
@@ -95,8 +96,9 @@ def loaded_model(base_url, timeout):
     return models[0]
 
 
-def read_examples(path):
-    _, rows = read_csv(path, {"id", "source", "reference"})
+def read_examples(path, *, require_classification=False):
+    fields, rows = read_csv(path, {"id", "source", "reference"} | ({"category"} if require_classification else set()))
+    validate_classifications(fields, rows, required=require_classification)
     seen = set()
     for row in rows:
         if not row.get("id", "").strip() or not row.get("source", "").strip():
@@ -157,7 +159,7 @@ def main(argv=None, *, tilde_only=False):
 
 def run_translations(args, model, prompt_format, request_builder, variant=None):
     """Run either model-specific request builder with the same output schema."""
-    examples = read_examples(args.input)
+    examples = read_examples(args.input, require_classification=True)
     base_url = args.base_url.rstrip("/")
     if variant is None:
         if prompt_format == "chat":
@@ -183,7 +185,7 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
         writer.writeheader()
         stream.flush()
         for index, example in enumerate(examples, start=1):
-            row = {field: example.get(field, "") for field in ("id", "category", "source", "reference")}
+            row = {field: example.get(field, "") for field in ("id", "classification", "category", "source", "reference")}
             row.update(
                 model=model, prompt_format=prompt_format, instruction_variant=variant,
                 prediction="", finish_reason="", error="",

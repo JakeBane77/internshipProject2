@@ -15,13 +15,14 @@ from urllib.parse import quote
 
 from src.comparison_report import render_comparison
 from src.comparison_heatmaps import build_heatmaps
+from src.classification import REPORT_SCOPES, classification_of, subset_segments
 from translate import read_examples
 from run_benchmark import collect_statistics
 
 
 ROOT = Path(__file__).resolve().parent
 SUMMARY_FIELDS = [
-    "group", "model", "instruction_variant", "instruction_sha256", "run_number", "workflow", "status",
+    "classification", "group", "model", "instruction_variant", "instruction_sha256", "run_number", "workflow", "status",
     "total_segments", "successful_segments", "failed_segments", "scored_segments",
     "comet_coverage", "mean_comet_score", "common_scored_segments", "common_set_mean_comet",
     "quality_rank", "min_comet_score", "min_comet_score_ids", "avg_prompt_time_seconds",
@@ -213,7 +214,8 @@ def build_comparison(reports):
             raise ValueError(f"Input snapshot hash mismatch: {snapshot}")
         if report.get("input_segments") != len(inputs):
             raise ValueError(f"Input count mismatch: {path}")
-        canonical = [{key: row.get(key, "") for key in ("id", "category", "source", "reference")}
+        canonical = [{**{key: row.get(key, "") for key in ("id", "category", "source", "reference")},
+                      "classification": classification_of(row)}
                      for row in sorted(inputs, key=lambda row: row["id"])]
         dataset = hashlib.sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         sources.append({"path": str(path), "model": report["model"], "status": report.get("status"),
@@ -266,6 +268,7 @@ def build_comparison(reports):
                 "statistics": run["statistics"], "segments": run["segments"],
                 "sacrebleu_configuration": run.get("sacrebleu_configuration"),
                 "sacrebleu_status": run.get("sacrebleu_status", "not_scored"),
+                "classification": "combined",
                 "artifacts": {key: run[key] for key in ("translation_csv", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
             }
             if not run["statistics"]["scored_segments"]:
@@ -283,9 +286,33 @@ def build_comparison(reports):
         pairs.extend(compare_group(group, members, notices))
     prompt_groups = prompt_comparisons(entries, notices)
     heatmap_groups = build_heatmaps(entries, notices)
-    return {"created_at_utc": datetime.now(timezone.utc).isoformat(), "sources": sources,
+    result = {"created_at_utc": datetime.now(timezone.utc).isoformat(), "sources": sources,
             "groups": list(groups.values()), "entries": entries, "pairs": pairs,
             "prompt_groups": prompt_groups, "heatmap_groups": heatmap_groups, "notices": notices}
+    if any(classification_of(s) == "unclassified" for entry in entries for s in entry["segments"]):
+        notices.append("Historical rows without classification appear in Combined only. Normal and Injection require labeled input snapshots; no labels are inferred from predictions or ID names.")
+    result["classification_views"] = {}
+    for scope in ("normal", "injection"):
+        scoped_entries = deepcopy(entries)
+        scoped_groups, scoped_notices = deepcopy(result["groups"]), []
+        for entry in scoped_entries:
+            entry["segments"] = subset_segments(entry["segments"], scope)
+            entry["statistics"] = entry["statistics"]["by_classification"][scope]
+            entry["classification"] = scope
+        scoped_pairs = []
+        for group in scoped_groups:
+            members = [entry for entry in scoped_entries if entry["id"] in group["entry_ids"]]
+            scoped_pairs.extend(compare_group(group, members, scoped_notices))
+        result["classification_views"][scope] = {
+            "classification": scope, "entries": scoped_entries, "groups": scoped_groups, "pairs": scoped_pairs,
+            "prompt_groups": prompt_comparisons(scoped_entries, scoped_notices),
+            "heatmap_groups": build_heatmaps(scoped_entries, scoped_notices), "notices": scoped_notices,
+        }
+    return result
+
+
+def comparison_views(comparison):
+    return [(scope, comparison if scope == "combined" else comparison["classification_views"][scope]) for scope in REPORT_SCOPES]
 
 
 
@@ -306,6 +333,9 @@ def write_comparison(comparison, output_parent):
                     for key, label in (("translation_csv", "Translations"), ("scored_csv", "COMET scores"), ("sacrebleu_csv", "BLEU / chrF++ scores"), ("sacrebleu_summary", "SacreBLEU settings"))
                     if entry["artifacts"].get(key) and local_artifact(origin, entry["artifacts"][key]).is_file()
                 }
+                for view in comparison["classification_views"].values():
+                    scoped = next(e for e in view["entries"] if e["id"] == entry["id"])
+                    scoped["report_link"], scoped["artifact_links"] = entry["report_link"], entry["artifact_links"]
         for name in sorted(names):
             path = local_artifact(origin, name)
             if path.is_file():
@@ -315,37 +345,40 @@ def write_comparison(comparison, output_parent):
     with (folder / "summary.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=SUMMARY_FIELDS, extrasaction="ignore")
         writer.writeheader()
-        for entry in comparison["entries"]:
-            row = {**entry, **entry["statistics"]}
-            row["min_comet_score_ids"] = json.dumps(row["min_comet_score_ids"], ensure_ascii=False)
-            writer.writerow(row)
+        for scope, view in comparison_views(comparison):
+            for entry in view["entries"]:
+                row = {**entry, **entry["statistics"], "classification": scope}
+                row["min_comet_score_ids"] = json.dumps(row["min_comet_score_ids"], ensure_ascii=False)
+                writer.writerow(row)
     with (folder / "prompt_summary.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=SUMMARY_FIELDS, extrasaction="ignore")
         writer.writeheader()
-        for entry in comparison["entries"]:
-            if entry["prompt_group"] is None:
-                continue
-            row = {**entry, **entry["statistics"], **entry["prompt_statistics"], "group": entry["prompt_group"]}
-            row["min_comet_score_ids"] = json.dumps(row["min_comet_score_ids"], ensure_ascii=False)
-            writer.writerow(row)
+        for scope, view in comparison_views(comparison):
+            for entry in view["entries"]:
+                if entry["prompt_group"] is None:
+                    continue
+                row = {**entry, **entry["statistics"], **entry["prompt_statistics"], "group": entry["prompt_group"], "classification": scope}
+                row["min_comet_score_ids"] = json.dumps(row["min_comet_score_ids"], ensure_ascii=False)
+                writer.writerow(row)
     with (folder / "heatmaps.csv").open("w", encoding="utf-8-sig", newline="") as stream:
-        fields = ["cohort", "model", "instruction_variant", "instruction_sha256", "entry_id", "workflow", "run_number",
+        fields = ["classification", "cohort", "model", "instruction_variant", "instruction_sha256", "entry_id", "workflow", "run_number",
                   "comet", "comet_shared_ids", "chrfpp", "chrfpp_shared_ids", "bleu", "bleu_shared_ids",
                   "execution_time_seconds", "execution_time_shared_ids"]
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         entries_by_id = {e["id"]: e for e in comparison["entries"]}
-        for group in comparison["heatmap_groups"]:
-            for entry_id in group["entry_ids"]:
-                entry = entries_by_id[entry_id]
-                values = {"cohort": group["id"], "entry_id": entry_id,
-                          **{key: entry[key] for key in ("model", "instruction_variant", "instruction_sha256", "workflow", "run_number")}}
-                for metric, data in group["metrics"].items():
-                    value = data["values"][entry_id]
-                    values[metric + "_seconds" if metric == "execution_time" else metric] = value
-                    values[metric + "_shared_ids"] = len(data["common_ids"]) if value is not None else 0
-                writer.writerow(values)
-    segment_fields = ["group", "prompt_group", "entry_id", "model", "instruction_variant", "id", "category", "successful",
+        for scope, view in comparison_views(comparison):
+            for group in view["heatmap_groups"]:
+                for entry_id in group["entry_ids"]:
+                    entry = entries_by_id[entry_id]
+                    values = {"classification": scope, "cohort": group["id"], "entry_id": entry_id,
+                              **{key: entry[key] for key in ("model", "instruction_variant", "instruction_sha256", "workflow", "run_number")}}
+                    for metric, data in group["metrics"].items():
+                        value = data["values"][entry_id]
+                        values[metric + "_seconds" if metric == "execution_time" else metric] = value
+                        values[metric + "_shared_ids"] = len(data["common_ids"]) if value is not None else 0
+                    writer.writerow(values)
+    segment_fields = ["group", "prompt_group", "entry_id", "model", "instruction_variant", "id", "classification", "category", "successful",
                       "elapsed_seconds", "comet_score", "bleu_score", "chrfpp_score", "translation_error", "comet_error", "sacrebleu_error"]
     with (folder / "segments.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=segment_fields, extrasaction="ignore")

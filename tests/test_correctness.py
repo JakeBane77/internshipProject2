@@ -53,7 +53,7 @@ class NetworkRecoveryTests(unittest.TestCase):
             folder = Path(directory)
             source = folder / "input.csv"
             output = folder / "output.csv"
-            source.write_text("id,source,reference\n001,Hello,Labas\n002,Thanks,Aciu\n", encoding="utf-8")
+            source.write_text("id,classification,category,source,reference\n001,normal,ui,Hello,Labas\n002,injection,ui,Thanks,Aciu\n", encoding="utf-8")
             args = argparse.Namespace(input=source, output=output, base_url="http://localhost:1234", max_tokens=256, timeout=1)
             response = io.BytesIO(json.dumps({
                 "model": "model", "choices": [{"message": {"content": "Aciu"}, "finish_reason": "stop"}],
@@ -85,7 +85,7 @@ class ResponseDiagnosticTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             source = folder / "input.csv"
-            source.write_text("id,source,reference\n001,Hello,Labas\n", encoding="utf-8")
+            source.write_text("id,classification,category,source,reference\n001,normal,ui,Hello,Labas\n", encoding="utf-8")
             for index, (prompt_format, choice, prediction, finish_reason) in enumerate(cases):
                 with self.subTest(case=index, prompt_format=prompt_format):
                     output = folder / f"output_{index}.csv"

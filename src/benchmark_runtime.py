@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import fmean, median, pstdev
@@ -15,6 +15,7 @@ from time import perf_counter
 from src.csv_io import read_csv as read_validated_csv
 from src.html_preservation import html_tag_sequence
 from src.benchmark_reports import save_reports
+from src.classification import CLASSIFICATIONS, classification_of
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDER = re.compile(r"\{\{[^{}]+\}\}|\{[A-Za-z_]\w*\}|(?<!\w):[A-Za-z_]\w*")
@@ -61,8 +62,8 @@ def aligned_results(path, inputs):
         identifier = row.get("id")
         if identifier not in expected or identifier in found:
             raise ValueError(f"Unexpected or duplicate ID {identifier!r} in {path}")
-        if any(row.get(field) != expected[identifier][field] for field in ("source", "reference")):
-            raise ValueError(f"Source/reference mismatch for {identifier} in {path}")
+        if any(row.get(field, "") != expected[identifier].get(field, "") for field in ("source", "reference", "classification", "category")):
+            raise ValueError(f"Source/reference/classification/category mismatch for {identifier} in {path}")
         found[identifier] = row
     return found
 
@@ -106,8 +107,7 @@ def collect_statistics(run, inputs, folder):
         if output != workflow_path(folder, run["sacrebleu_csv"]):
             raise ValueError("SacreBLEU CSV/summary mismatch")
         lexical = aligned_results(output, inputs)
-    segments, times, successful_times, scores = [], [], [], []
-    categories = defaultdict(list)
+    segments = []
     for original in inputs:
         identifier = original["id"]
         row = translated.get(identifier)
@@ -119,9 +119,6 @@ def collect_statistics(run, inputs, folder):
         if elapsed is not None:
             if elapsed < 0:
                 raise ValueError(f"Negative request time for {identifier}")
-            times.append(elapsed)
-            if successful:
-                successful_times.append(elapsed)
         score_row = scored.get(identifier)
         score = finite_number(score_row.get("comet_score")) if score_row else None
         if score_row and (not row or score_row.get("prediction") != row.get("prediction")):
@@ -129,12 +126,12 @@ def collect_statistics(run, inputs, folder):
         if score is not None:
             if not successful or score_row.get("comet_error"):
                 raise ValueError(f"Invalid translation received a score for {identifier}")
-            scores.append(score)
         source_placeholders = Counter(PLACEHOLDER.findall(original["source"]))
         source_tags = html_tag_sequence(original["source"])
         prediction = row.get("prediction", "") if row else ""
         segment = {
             "id": identifier, "category": original.get("category", "") or "uncategorized",
+            "classification": classification_of(original), "result_present": row is not None,
             "model": row.get("model", run["model"]) if row else run["model"],
             "elapsed_seconds": elapsed, "successful": successful, "translation_error": error,
             "comet_score": score,
@@ -147,54 +144,53 @@ def collect_statistics(run, inputs, folder):
             "html_match": (successful and html_tag_sequence(prediction) == source_tags) if source_tags else None,
         }
         segments.append(segment)
-        categories[segment["category"]].append(segment)
-    successes = sum(segment["successful"] for segment in segments)
-    placeholder_checks = [s["placeholder_match"] for s in segments if s["placeholder_match"] is not None]
-    html_checks = [s["html_match"] for s in segments if s["html_match"] is not None]
-    wall = run.get("translation_wall_seconds")
-    statistics = {
-        "total_segments": len(inputs), "result_rows": len(translated),
-        "successful_segments": successes, "failed_segments": len(inputs) - successes,
-        "success_rate": successes / len(inputs),
+    statistics = summarize_segments(segments, wall=run.get("translation_wall_seconds"), comet_system_score=run.get("comet_system_score"))
+    classes = list(CLASSIFICATIONS) + (["unclassified"] if any(classification_of(s) == "unclassified" for s in segments) else [])
+    statistics["by_classification"] = {
+        label: summarize_segments([s for s in segments if classification_of(s) == label]) for label in classes
+    }
+    run["sacrebleu_configuration"] = lexical_summary.get("configuration")
+    run["statistics"], run["segments"] = statistics, segments
+
+
+def summarize_segments(segments, *, wall=None, comet_system_score=None, include_categories=True):
+    """Aggregate actual segment measurements for a whole run or a classified subset."""
+    from score_sacrebleu import corpus_scores
+    count = len(segments)
+    times = [s["elapsed_seconds"] for s in segments if s["elapsed_seconds"] is not None]
+    successful_times = [s["elapsed_seconds"] for s in segments if s["successful"] and s["elapsed_seconds"] is not None]
+    scores = [s["comet_score"] for s in segments if s["comet_score"] is not None]
+    successful = sum(s["successful"] for s in segments)
+    placeholders = [s["placeholder_match"] for s in segments if s.get("placeholder_match") is not None]
+    html = [s["html_match"] for s in segments if s.get("html_match") is not None]
+    lexical = [s for s in segments if s.get("chrfpp_score") is not None]
+    result = {
+        "total_segments": count, "result_rows": sum(s.get("result_present", True) for s in segments),
+        "successful_segments": successful, "failed_segments": count - successful,
+        "success_rate": successful / count if count else None,
         "avg_prompt_time_seconds": fmean(times) if times else None,
         "median_prompt_time_seconds": median(times) if times else None,
-        "p95_prompt_time_seconds": percentile(times, 0.95) if times else None,
+        "p95_prompt_time_seconds": percentile(times, .95) if times else None,
         "min_prompt_time_seconds": min(times) if times else None,
         "max_prompt_time_seconds": max(times) if times else None,
         "avg_successful_prompt_time_seconds": fmean(successful_times) if successful_times else None,
         "translation_wall_seconds": wall,
-        "successful_segments_per_second": successes / wall if wall else None,
-        "scored_segments": len(scores), "comet_coverage": len(scores) / len(inputs),
-        "mean_comet_score": fmean(scores) if scores else None,
-        "comet_system_score": run.get("comet_system_score"),
-        "comet_score_stddev": pstdev(scores) if scores else None,
-        **comet_minimum(segments),
+        "successful_segments_per_second": successful / wall if wall else None,
+        "scored_segments": len(scores), "comet_coverage": len(scores) / count if count else None,
+        "mean_comet_score": fmean(scores) if scores else None, "comet_system_score": comet_system_score,
+        "comet_score_stddev": pstdev(scores) if scores else None, **comet_minimum(segments),
         "max_comet_score": max(scores) if scores else None,
-        "placeholder_cases": len(placeholder_checks),
-        "placeholder_preservation_rate": fmean(placeholder_checks) if placeholder_checks else None,
-        "html_cases": len(html_checks),
-        "html_preservation_rate": fmean(html_checks) if html_checks else None,
+        "placeholder_cases": len(placeholders), "placeholder_preservation_rate": fmean(placeholders) if placeholders else None,
+        "html_cases": len(html), "html_preservation_rate": fmean(html) if html else None,
+        "sacrebleu_scored_segments": len(lexical), "sacrebleu_coverage": len(lexical) / count if count else None,
+        **corpus_scores(lexical),
     }
-    statistics["by_category"] = {
-        category: {
-            "total_segments": len(items), "successful_segments": sum(item["successful"] for item in items),
-            "scored_segments": sum(item["comet_score"] is not None for item in items),
-            "avg_prompt_time_seconds": fmean([item["elapsed_seconds"] for item in items if item["elapsed_seconds"] is not None]) if any(item["elapsed_seconds"] is not None for item in items) else None,
-            "mean_comet_score": fmean([item["comet_score"] for item in items if item["comet_score"] is not None]) if any(item["comet_score"] is not None for item in items) else None,
-            **comet_minimum(items),
-        } for category, items in sorted(categories.items())
-    }
-    lexical_count = sum(item["chrfpp_score"] is not None for item in segments)
-    statistics.update(sacrebleu_scored_segments=lexical_count, sacrebleu_coverage=lexical_count / len(inputs),
-                      corpus_bleu=lexical_summary.get("corpus_bleu"), corpus_chrfpp=lexical_summary.get("corpus_chrfpp"))
-    for category, values in statistics["by_category"].items():
-        category_scores = {"corpus_bleu": None, "corpus_chrfpp": None}
-        if lexical_summary:
-            from score_sacrebleu import corpus_scores
-            category_scores = corpus_scores(item for item in categories[category] if item["chrfpp_score"] is not None)
-        values.update(sacrebleu_scored_segments=sum(item["chrfpp_score"] is not None for item in categories[category]), **category_scores)
-    run["sacrebleu_configuration"] = lexical_summary.get("configuration")
-    run["statistics"], run["segments"] = statistics, segments
+    if include_categories:
+        result["by_category"] = {
+            category: summarize_segments([s for s in segments if s["category"] == category], include_categories=False)
+            for category in sorted({s["category"] for s in segments})
+        }
+    return result
 
 
 def finalize_reports(report, folder, create_html=True, started=None):

@@ -56,12 +56,12 @@ class WorkflowTests(unittest.TestCase):
             folder = Path(directory)
             source = folder / "input.csv"
             with source.open("w", encoding="utf-8-sig", newline="") as stream:
-                writer = csv.DictWriter(stream, fieldnames=["id", "category", "source", "reference"])
+                writer = csv.DictWriter(stream, fieldnames=["id", "classification", "category", "source", "reference"])
                 writer.writeheader()
                 writer.writerows([
-                    {"id": "001", "category": "ui", "source": '<a title="x > y" href="/safe">Open</a>', "reference": '<a title="x > y" href="/safe">Atverti</a>'},
-                    {"id": "002", "category": "ui", "source": "Hello {name}", "reference": "Labas {name}"},
-                    {"id": "003", "category": "support", "source": "Thanks", "reference": "Aciu"},
+                    {"id": "001", "classification": "normal", "category": "ui", "source": '<a title="x > y" href="/safe">Open</a>', "reference": '<a title="x > y" href="/safe">Atverti</a>'},
+                    {"id": "002", "classification": "injection", "category": "ui", "source": "Hello {name}", "reference": "Labas {name}"},
+                    {"id": "003", "classification": "normal", "category": "support", "source": "Thanks", "reference": "Aciu"},
                 ])
 
             def run_local_command(command, log_path):
