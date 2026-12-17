@@ -128,6 +128,76 @@ class CrossComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different COMET checkpoint"):
             comparison.build_comparison([first, second])
 
+    def test_prompts_on_one_model_are_ranked_using_their_own_shared_ids(self):
+        first = self.workflow("tester_a", "A", [.99, .5, None], prompt="First prompt")
+        second = self.workflow("tester_b", "A", [None, .6, 0], prompt="Second prompt")
+        missing = self.workflow("tester_c", "A", prompt="Third prompt")
+        result = comparison.build_comparison([first, second, missing])
+        self.assertEqual(len(result["prompt_groups"]), 1)
+        group = result["prompt_groups"][0]
+        self.assertEqual(group["common_scored_ids"], ["002"])
+        self.assertEqual(group["prompt_count"], 3)
+        self.assertEqual(group["scored_prompts"], 2)
+        a, b, c = result["entries"]
+        self.assertTrue(all(entry["statistics"]["quality_rank"] is None for entry in result["entries"]))
+        self.assertEqual(a["prompt_statistics"]["quality_rank"], 2)
+        self.assertEqual(b["prompt_statistics"]["quality_rank"], 1)
+        self.assertIsNone(c["prompt_statistics"]["quality_rank"])
+        self.assertEqual(b["statistics"]["min_comet_score"], 0)
+        self.assertEqual(len(result["prompt_pairs"]), 1)
+        self.assertAlmostEqual(result["prompt_pairs"][0]["mean_delta"], -.1)
+        destination = comparison.write_comparison(result, self.root / "crossCompare")
+        with (destination.parent / "prompt_summary.csv").open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual([row["quality_rank"] for row in rows], ["2", "1", ""])
+        self.assertEqual(len({row["instruction_sha256"] for row in rows}), 3)
+        self.assertIn('value="prompts" selected', destination.read_text(encoding="utf-8"))
+
+    def test_repeated_identical_prompt_definitions_are_not_different_prompts(self):
+        first = self.workflow("tester_a", "A", [.5, .6, .7])
+        second = self.workflow("tester_b", "A", [.6, .7, .8])
+        second[1]["runs"][0]["instruction_variant"] = "different_alias_same_text"
+        result = comparison.build_comparison([first, second])
+        self.assertEqual(result["prompt_groups"], [])
+        self.assertEqual(result["prompt_pairs"], [])
+        self.assertTrue(all(entry["prompt_group"] is None for entry in result["entries"]))
+
+    def test_prompt_comparisons_require_matching_model_data_and_settings(self):
+        first = self.workflow("tester_a", "A", [.5, .6, .7], prompt="First")
+        others = [self.workflow("tester_b", "B", [.6, .7, .8], prompt="Second"),
+                  self.workflow("tester_c", "A", [.6, .7, .8], prompt="Second", source="Changed"),
+                  self.workflow("tester_d", "A", [.6, .7, .8], prompt="Second", max_tokens=1024),
+                  self.workflow("tester_e", "A", [.6, .7, .8], prompt="Second", checkpoint="other")]
+        result = comparison.build_comparison([first, *others])
+        self.assertEqual(result["prompt_groups"], [])
+
+    def test_unscored_prompts_keep_timing_comparisons_without_quality_ranks(self):
+        first = self.workflow("tester_a", "A", prompt="First")
+        second = self.workflow("tester_b", "A", prompt="Second")
+        result = comparison.build_comparison([first, second])
+        self.assertEqual(len(result["prompt_groups"]), 1)
+        self.assertEqual(result["prompt_groups"][0]["scored_prompts"], 0)
+        self.assertEqual(result["prompt_pairs"], [])
+        for entry in result["entries"]:
+            self.assertEqual(entry["statistics"]["avg_prompt_time_seconds"], 2)
+            self.assertIsNone(entry["prompt_statistics"]["common_set_mean_comet"])
+
+    def test_disjoint_prompt_scores_do_not_fall_back_to_unpaired_means(self):
+        first = self.workflow("tester_a", "A", [.5, None, None], prompt="First")
+        second = self.workflow("tester_b", "A", [None, .6, None], prompt="Second")
+        result = comparison.build_comparison([first, second])
+        self.assertEqual(result["prompt_groups"][0]["common_scored_ids"], [])
+        self.assertIsNone(result["prompt_pairs"][0]["mean_delta"])
+        self.assertTrue(all(entry["prompt_statistics"]["quality_rank"] is None for entry in result["entries"]))
+
+    def test_prompt_groups_do_not_mix_checkpoint_revisions(self):
+        first = self.workflow("tester_a", "A", [.5, .6, .7], prompt="First")
+        second = self.workflow("tester_b", "A", [.6, .7, .8], prompt="Second")
+        (second[0].parent / "comet/summary.json").write_text(json.dumps({"comet_model": "metric", "checkpoint": "/cache/snapshots/other/metric.ckpt"}), encoding="utf-8")
+        result = comparison.build_comparison([first, second])
+        self.assertEqual(result["prompt_groups"], [])
+        self.assertTrue(any("separated by COMET checkpoint" in notice for notice in result["notices"]))
+
     def test_offline_export_keeps_source_files_and_escapes_untrusted_names(self):
         model = '</script><img src=x onerror="alert(1)">'
         first = self.workflow("tester_a", model, [.5, .6, .7])

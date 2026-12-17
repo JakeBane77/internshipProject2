@@ -1,4 +1,4 @@
-"""Compare saved run_benchmark workflows across models and create an offline HTML report."""
+"""Compare saved benchmark results across models and prompts in an offline HTML report."""
 
 import argparse
 import csv
@@ -20,7 +20,7 @@ from run_benchmark import collect_statistics
 
 ROOT = Path(__file__).resolve().parent
 SUMMARY_FIELDS = [
-    "group", "model", "instruction_variant", "run_number", "workflow", "status",
+    "group", "model", "instruction_variant", "instruction_sha256", "run_number", "workflow", "status",
     "total_segments", "successful_segments", "failed_segments", "scored_segments",
     "comet_coverage", "mean_comet_score", "common_scored_segments", "common_set_mean_comet",
     "quality_rank", "min_comet_score", "min_comet_score_ids", "avg_prompt_time_seconds",
@@ -71,6 +71,86 @@ def checkpoint_identity(summary, model):
     if "/snapshots/" in checkpoint:
         return model + "@" + checkpoint.split("/snapshots/", 1)[1].split("/", 1)[0]
     return checkpoint or model
+
+
+def compare_group(group, members, notices, *, prompts=False):
+    """Use identical paired-score arithmetic for model and prompt comparisons."""
+    metric_key = "prompt_statistics" if prompts else "statistics"
+    identity_key = "instruction_sha256" if prompts else "model"
+    scored = [entry for entry in members if entry["statistics"]["scored_segments"]]
+    if len({entry["checkpoint_identity"] for entry in scored}) > 1:
+        raise ValueError(f"{group['id']}: different COMET checkpoint revisions/paths; compare these reports separately.")
+    score_maps = {entry["id"]: {segment["id"]: segment["comet_score"] for segment in entry["segments"]
+                               if segment["comet_score"] is not None} for entry in scored}
+    common = set.intersection(*(set(scores) for scores in score_maps.values())) if score_maps else set()
+    group["common_scored_ids"] = sorted(common)
+    group["scored_models"] = len({entry["model"] for entry in scored})
+    group["scored_prompts"] = len({entry["instruction_sha256"] for entry in scored})
+    distinct = len({entry[identity_key] for entry in scored})
+    for entry in members:
+        scores = score_maps.get(entry["id"], {})
+        entry.setdefault(metric_key, {}).update(
+            common_scored_segments=len(common) if scores else 0,
+            common_set_mean_comet=fmean(scores[key] for key in common) if scores and common else None,
+            quality_rank=None,
+        )
+    if distinct >= 2 and common:
+        for entry in scored:
+            value = entry[metric_key]["common_set_mean_comet"]
+            entry[metric_key]["quality_rank"] = 1 + sum(other[metric_key]["common_set_mean_comet"] > value for other in scored)
+    elif distinct >= 2:
+        notices.append(f"{group['id']}: scored entries have no shared scored IDs; quality rankings are unavailable.")
+    pairs = []
+    for first, second in itertools.combinations(scored, 2):
+        if first[identity_key] == second[identity_key]:
+            continue
+        a, b = score_maps[first["id"]], score_maps[second["id"]]
+        shared = sorted(a.keys() & b.keys())
+        deltas = [{"id": identifier, "score_a": a[identifier], "score_b": b[identifier],
+                   "delta_a_minus_b": a[identifier] - b[identifier]} for identifier in shared]
+        pairs.append({"group": group["id"], "entry_a": first["id"], "entry_b": second["id"],
+                      "model_a": first["model"], "model_b": second["model"],
+                      "instruction_a": first["instruction_variant"], "instruction_b": second["instruction_variant"],
+                      "instruction_sha256_a": first["instruction_sha256"], "instruction_sha256_b": second["instruction_sha256"],
+                      "shared_segments": len(shared),
+                      "mean_a": fmean(a[key] for key in shared) if shared else None,
+                      "mean_b": fmean(b[key] for key in shared) if shared else None,
+                      "mean_delta": fmean(row["delta_a_minus_b"] for row in deltas) if deltas else None,
+                      "wins_a": sum(row["delta_a_minus_b"] > 0 for row in deltas),
+                      "wins_b": sum(row["delta_a_minus_b"] < 0 for row in deltas),
+                      "ties": sum(row["delta_a_minus_b"] == 0 for row in deltas), "segments": deltas})
+    return pairs
+
+
+def prompt_comparisons(entries, notices):
+    cohorts, groups, pairs = {}, [], []
+    for entry in entries:
+        entry["prompt_group"] = None
+        entry["prompt_statistics"] = {"common_scored_segments": 0, "common_set_mean_comet": None, "quality_rank": None}
+        identity = {**entry["comparison_settings"], "model": entry["model"]}
+        cohorts.setdefault(json.dumps(identity, sort_keys=True), (identity, []))[1].append(entry)
+    for identity, members in cohorts.values():
+        revisions = {entry["checkpoint_identity"] for entry in members if entry["statistics"]["scored_segments"]}
+        partitions = {}
+        for entry in members:
+            # Unknown checkpoints on unscored runs can join a cohort with one known revision.
+            revision = next(iter(revisions), None) if len(revisions) <= 1 else entry["checkpoint_identity"] if entry["statistics"]["scored_segments"] else None
+            partitions.setdefault(revision, []).append(entry)
+        if len(revisions) > 1:
+            notices.append(f"{identity['model']}: prompt comparisons are separated by COMET checkpoint revision/path.")
+        for revision, comparable in partitions.items():
+            definitions = {entry["instruction_sha256"] for entry in comparable}
+            if len(definitions) < 2:
+                continue
+            group = {"id": f"P{len(groups) + 1:02}", **identity, "checkpoint_identity": revision,
+                     "entry_ids": [entry["id"] for entry in comparable], "prompt_count": len(definitions)}
+            for entry in comparable:
+                entry["prompt_group"] = group["id"]
+            pairs.extend(compare_group(group, comparable, notices, prompts=True))
+            groups.append(group)
+    if not groups:
+        notices.append("No model has two different compatible prompt definitions; the prompt-comparison view is unavailable.")
+    return groups, pairs
 
 
 def build_comparison(reports):
@@ -130,6 +210,8 @@ def build_comparison(reports):
                 "model": report["model"], "instruction_variant": run["instruction_variant"],
                 "run_number": run["run_number"], "workflow": folder.name, "status": run.get("status", "unknown"),
                 "comet_model": comet_model, "checkpoint_identity": checkpoint_identity(summary, comet_model),
+                "comparison_settings": {"dataset": dataset, "comet_model": comet_model, **settings},
+                "instruction_sha256": prompt_hash, "instruction_text": prompt,
                 "comet_device": run.get("comet_device", report.get("comet_device_requested")),
                 "error": run.get("error", ""), "source_report": str(path),
                 "statistics": run["statistics"], "segments": run["segments"],
@@ -145,44 +227,12 @@ def build_comparison(reports):
     pairs = []
     for group in groups.values():
         members = [entry for entry in entries if entry["id"] in group["entry_ids"]]
-        scored = [entry for entry in members if entry["statistics"]["scored_segments"]]
-        revisions = {entry["checkpoint_identity"] for entry in scored}
-        if len(revisions) > 1:
-            raise ValueError(f"{group['id']}: different COMET checkpoint revisions/paths; compare these reports separately.")
-        score_maps = {entry["id"]: {segment["id"]: segment["comet_score"] for segment in entry["segments"]
-                                   if segment["comet_score"] is not None} for entry in scored}
-        common = set.intersection(*(set(scores) for scores in score_maps.values())) if score_maps else set()
-        group["common_scored_ids"] = sorted(common)
-        group["scored_models"] = len({entry["model"] for entry in scored})
-        for entry in members:
-            scores = score_maps.get(entry["id"], {})
-            entry["statistics"]["common_scored_segments"] = len(common) if scores else 0
-            entry["statistics"]["common_set_mean_comet"] = fmean(scores[key] for key in common) if scores and common else None
-            entry["statistics"]["quality_rank"] = None
-        if group["scored_models"] >= 2 and common:
-            ordered = sorted(scored, key=lambda entry: entry["statistics"]["common_set_mean_comet"], reverse=True)
-            for entry in ordered:
-                value = entry["statistics"]["common_set_mean_comet"]
-                entry["statistics"]["quality_rank"] = 1 + sum(other["statistics"]["common_set_mean_comet"] > value for other in ordered)
-        elif group["scored_models"] >= 2:
-            notices.append(f"{group['id']}: scored entries have no shared scored IDs; quality rankings are unavailable.")
-        for first, second in itertools.combinations(scored, 2):
-            if first["model"] == second["model"]:
-                continue
-            a, b = score_maps[first["id"]], score_maps[second["id"]]
-            shared = sorted(a.keys() & b.keys())
-            deltas = [{"id": identifier, "score_a": a[identifier], "score_b": b[identifier],
-                       "delta_a_minus_b": a[identifier] - b[identifier]} for identifier in shared]
-            pairs.append({"group": group["id"], "entry_a": first["id"], "entry_b": second["id"],
-                          "model_a": first["model"], "model_b": second["model"], "shared_segments": len(shared),
-                          "mean_a": fmean(a[key] for key in shared) if shared else None,
-                          "mean_b": fmean(b[key] for key in shared) if shared else None,
-                          "mean_delta": fmean(row["delta_a_minus_b"] for row in deltas) if deltas else None,
-                          "wins_a": sum(row["delta_a_minus_b"] > 0 for row in deltas),
-                          "wins_b": sum(row["delta_a_minus_b"] < 0 for row in deltas),
-                          "ties": sum(row["delta_a_minus_b"] == 0 for row in deltas), "segments": deltas})
+        pairs.extend(compare_group(group, members, notices))
+    prompt_groups, prompt_pairs = prompt_comparisons(entries, notices)
     return {"created_at_utc": datetime.now(timezone.utc).isoformat(), "sources": sources,
-            "groups": list(groups.values()), "entries": entries, "pairs": pairs, "notices": notices}
+            "groups": list(groups.values()), "entries": entries, "pairs": pairs,
+            "prompt_groups": prompt_groups, "prompt_pairs": prompt_pairs, "notices": notices}
+
 
 
 def write_comparison(comparison, output_parent):
@@ -215,7 +265,16 @@ def write_comparison(comparison, output_parent):
             row = {**entry, **entry["statistics"]}
             row["min_comet_score_ids"] = json.dumps(row["min_comet_score_ids"], ensure_ascii=False)
             writer.writerow(row)
-    segment_fields = ["group", "entry_id", "model", "instruction_variant", "id", "category", "successful",
+    with (folder / "prompt_summary.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=SUMMARY_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        for entry in comparison["entries"]:
+            if entry["prompt_group"] is None:
+                continue
+            row = {**entry, **entry["statistics"], **entry["prompt_statistics"], "group": entry["prompt_group"]}
+            row["min_comet_score_ids"] = json.dumps(row["min_comet_score_ids"], ensure_ascii=False)
+            writer.writerow(row)
+    segment_fields = ["group", "prompt_group", "entry_id", "model", "instruction_variant", "id", "category", "successful",
                       "elapsed_seconds", "comet_score", "translation_error", "comet_error"]
     with (folder / "segments.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=segment_fields, extrasaction="ignore")
@@ -223,6 +282,7 @@ def write_comparison(comparison, output_parent):
         for entry in comparison["entries"]:
             for segment in entry["segments"]:
                 writer.writerow({**segment, "group": entry["group"], "entry_id": entry["id"],
+                                 "prompt_group": entry["prompt_group"],
                                  "model": entry["model"], "instruction_variant": entry["instruction_variant"]})
     (folder / "comparison.json").write_text(json.dumps(comparison, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     destination = folder / "report.html"
@@ -240,9 +300,10 @@ def main(argv=None):
     reports = select_reports(args.results_dir, args.input, args.all_runs)
     comparison = build_comparison(reports)
     destination = write_comparison(comparison, args.output_dir)
-    print(f"Compared {len(reports)} workflows, {len(comparison['entries'])} instruction runs, {len(comparison['groups'])} comparison groups.")
+    print(f"Compared {len(reports)} workflows, {len(comparison['entries'])} instruction runs, {len(comparison['groups'])} model groups, {len(comparison['prompt_groups'])} prompt groups.")
     print(f"HTML report: {destination}")
     print(f"Data: {destination.parent / 'summary.csv'}")
+    print(f"Prompt data: {destination.parent / 'prompt_summary.csv'}")
     for notice in comparison["notices"]:
         print(f"Note: {notice}")
     return 0

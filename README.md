@@ -203,9 +203,9 @@ Each scoring attempt keeps its own `logs/comet_<timestamp>.log` and `comet/scori
 
 Completed outputs are retained if scoring is interrupted again; rerun the same command to continue. Recovery does not regenerate failed or missing translations, so incomplete translation coverage can still produce a partial report and nonzero exit status even when COMET finishes successfully. Ctrl+C returns exit code 130. `score_translations.py` remains the lower-level scorer for individual CSVs; `score_workflow.py` also updates the surrounding workflow reports. Regenerate cross-model comparisons afterwards to include recovered scores.
 
-## Compare results across models
+## Compare results across models and prompts
 
-Generate a comparison from saved `run_benchmark.py` workflows:
+Generate a comparison from saved `run_benchmark.py` workflows, with two HTML views: **Models with the same prompt** and **Prompts on the same model**:
 
 ```powershell
 .\.venv\Scripts\python.exe compare_models.py
@@ -223,14 +223,18 @@ Select specific workflow folders or report files, or include historical runs:
 
 Explicit inputs are all retained. Repeated instruction runs and historical workflows remain separate entries; their scores are not pooled. Every execution creates a new `crossCompare/comparison_<timestamp>/` folder containing:
 
-- `report.html`: offline model/instruction filters, sortable/searchable performance tables, paired model comparisons, category statistics, and column explanations.
-- Four interactive SVG graphs: mean COMET on shared IDs, average request time, score distributions (min/quartiles/median/max), and quality versus speed. Hover over bars, boxes, or points for values.
-- `summary.csv`, `segments.csv`, and `comparison.json`: full-precision comparison statistics, every expected ID's score or failure, and source/configuration metadata.
+- `report.html`: comparison-type/group selectors, model or prompt visibility filters, sortable/searchable performance tables, paired model/prompt comparisons, category statistics, prompt definitions, and column explanations.
+- Four interactive SVG graphs in either view: mean COMET on shared IDs, average request time, score distributions (min/quartiles/median/max), and quality versus speed. Colors identify models in model view and prompt definitions in prompt view. Hover over bars, boxes, or points for values.
+- `summary.csv`: model-comparison statistics and ranks, with one row per selected instruction run.
+- `prompt_summary.csv`: prompt-comparison statistics and ranks for applicable runs. Its shared-ID means are calculated within a model, separately from model-comparison means.
+- `segments.csv` and `comparison.json`: every expected ID's score or failure, source/configuration metadata, model and prompt groups, and paired score differences. Instruction hashes distinguish different definitions even when their aliases match. Full prompt text is included in JSON and expandable HTML details.
 - `assets/`: copies of the selected source reports, input snapshots, translation/scoring CSVs, scoring summaries, and available logs. Share the entire comparison folder to retain its artifact links.
 
-Comparison groups require matching input IDs, source/reference text and categories, instruction text, COMET model ID, output token limit, temperature, and seed. Equivalent input snapshots with different CSV row ordering/BOMs are aligned by ID. Changed data, prompts, checkpoint IDs, or generation settings produce separate groups. Different recorded checkpoint revisions/paths under the same model ID are rejected rather than ranked together.
+Model-comparison groups require matching input IDs, source/reference text and categories, instruction text, COMET model ID, output token limit, temperature, and seed. Equivalent input snapshots with different CSV row ordering/BOMs are aligned by ID. Changed data, prompts, checkpoint IDs, or generation settings produce separate model groups. Different recorded checkpoint revisions/paths within a model-comparison group are rejected rather than ranked together.
 
-Quality ranks use mean COMET on IDs scored by every scored entry in the group. Entries with no scores remain visible, with unavailable quality values and no rank; they do not erase the shared set for other models. Partial coverage is shown explicitly. Paired comparisons use each pair's own shared IDs and report mean score differences and exact win/tie counts. These are descriptive comparisons, not significance tests. Model visibility filters change the view; shared-ID sets and ranks remain those of the full group.
+Prompt-comparison groups hold the model, dataset, COMET checkpoint, and generation settings constant while comparing different instruction text. They are available whenever at least two distinct prompt definitions meet these conditions, including when only one model is selected. Identical prompt text under different aliases or repeated runs does not count as a different definition. Recorded checkpoint revisions are separated. To compare prompts from different historical workflows of the same model, select those workflows explicitly or use `--all-runs`; automatic discovery still selects only the latest workflow per model.
+
+Quality ranks use mean COMET on IDs scored by every scored entry in the selected comparison group. Entries with no scores remain visible, with unavailable quality values and no rank; they do not erase the shared set for other entries. A prompt group with no scores can still compare request times. Quality rankings require at least two scored models in model view or two different scored prompt definitions in prompt view. Partial coverage is shown explicitly. Paired comparisons use each pair's own shared IDs and report mean score differences and exact win/tie counts; identical-prompt repetitions are not paired as different prompts. These are descriptive comparisons, not significance tests. Visibility filters change the view; shared-ID sets and ranks remain those of the full group.
 
 The comparator validates input/prompt hashes and recomputes statistics from saved translation/scoring CSVs. Missing snapshots, malformed/misaligned results, or referenced artifacts outside the source workflow folder are rejected. Original experiment files are not changed. Hardware, runtime, warm-up, and model settings absent from the source reports can still affect comparisons. Generated `crossCompare/` outputs are ignored by Git.
 
