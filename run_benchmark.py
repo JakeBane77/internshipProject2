@@ -2,10 +2,12 @@
 
 import argparse
 import hashlib
+import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
+from src.translation_resume import completed, file_hash, read_checkpoint, request_state, state_path
 
 import prompts
 import score_translations as comet_runner
@@ -42,6 +44,156 @@ def resolve_instruction(name):
     return variant, instruction
 
 
+def translation_context(report, run, inputs, folder):
+    """Rebuild the exact saved request without contacting LM Studio."""
+    model = report["model"]
+    tilde = translation_runner.is_tildeopen_model(model)
+    variant = run["instruction_variant"]
+    if tilde:
+        from translate_tildeopen import build_request
+        text = prompts.TILDEOPEN_PROMPT_TEMPLATE
+        builder = build_request
+    else:
+        text = prompts.INSTRUCTION_VARIANTS.get(variant)
+        if text is None:
+            raise ValueError(f"Saved instruction {variant} is unavailable in prompts.py.")
+        builder = lambda model, source, prompt_format, tokens: translation_runner.build_request(model, source, prompt_format, tokens, text)
+    if text != run.get("instruction_text") or (run.get("instruction_sha256") and hashlib.sha256(text.encode("utf-8")).hexdigest() != run["instruction_sha256"]):
+        raise ValueError(f"Saved instruction {variant} differs from prompts.py; use the original prompt definitions or start a new workflow.")
+    prompt_format = "completion" if tilde else "chat"
+    endpoint, payload = builder(model, inputs[0]["source"], prompt_format, report["max_tokens"])
+    state = request_state(folder / "input.csv", model, prompt_format, variant, endpoint, payload)
+    fields = translation_runner.OUTPUT_FIELDS if "classification" in inputs[0] else [f for f in translation_runner.OUTPUT_FIELDS if f != "classification"]
+    return state, fields
+
+
+def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=False, retry_completed=False, command_runner=None):
+    command_runner = command_runner or run_command
+    snapshot = folder / "input.csv"
+    model = report["model"]
+    prompt_hash = hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest()
+    for run in report["runs"]:
+        if hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest() != prompt_hash:
+            raise RuntimeError("prompts.py changed during translation; start a new workflow.")
+        output = workflow_scorer.workflow_path(folder, run["translation_csv"])
+        state, fields = translation_context(report, run, inputs, folder)
+        saved, repair_tail, _ = read_checkpoint(output, inputs, state, fields)
+        if not retry_completed and not repair_tail and len(saved) == len(inputs) and all(completed(row) for row in saved.values()):
+            print(f"Run {run['run_number']}: {run['instruction_variant']} — all {len(inputs)} translations already complete; skipped.", flush=True)
+            run["test_exit_code"], run["status"] = 0, "translated"
+            run["translation_reused"] = True
+            save_checkpoint(report, folder)
+            continue
+        previous_hash = file_hash(output) if output.exists() else None
+        command = [sys.executable, "-u", str(ROOT / "translate.py"), "--input", str(snapshot),
+                   "--output", str(output), "--model", model, "--base-url", base_url,
+                   "--timeout", str(timeout), "--max-tokens", str(report["max_tokens"])]
+        if not translation_runner.is_tildeopen_model(model):
+            command.extend(["--instruction", run["instruction_variant"]])
+        if resume:
+            command.append("--resume")
+            run["test_log"] = f"logs/translation_resume_{run['run_number']:02}_{datetime.now():%Y%m%d_%H%M%S_%f}.log"
+        if retry_completed:
+            command.append("--retry-completed")
+        print(f"\nRun {run['run_number']}/{len(report['runs'])}: {run['instruction_variant']}", flush=True)
+        run.update(command=command, status="translating", translation_reused=False,
+                   translation_state=state_path(output).relative_to(folder).as_posix())
+        attempt = {"started_at_utc": datetime.now(timezone.utc).isoformat(), "log": run["test_log"],
+                   "resume": resume, "retry_completed": retry_completed, "previous_complete": sum(completed(row) for row in saved.values())}
+        run.setdefault("translation_attempts", []).append(attempt)
+        save_checkpoint(report, folder)
+        started = perf_counter()
+        try:
+            code, wall = command_runner(command, folder / run["test_log"])
+            attempt["wall_seconds"], attempt["exit_code"] = wall, code
+            run["test_exit_code"] = code
+            run["status"] = "translated" if code == 0 else "translation_errors"
+            run.pop("error", None)
+            if code in (130, -1073741510):
+                raise KeyboardInterrupt
+        except KeyboardInterrupt:
+            attempt["exit_code"] = run["test_exit_code"] = 130
+            run["status"] = "translation_interrupted"
+            raise
+        except Exception as error:
+            run["status"], run["error"] = "translation_failed", str(error)
+            attempt["error"] = str(error)
+            run["test_exit_code"] = 1
+        finally:
+            attempt.setdefault("wall_seconds", perf_counter() - started)
+            attempt["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
+            run["translation_wall_seconds"] = (run.get("translation_wall_seconds") or 0) + attempt["wall_seconds"]
+            if (file_hash(output) if output.exists() else None) != previous_hash:
+                keys = (*workflow_scorer.SCORE_KEYS, "sacrebleu_csv", "sacrebleu_summary", "sacrebleu_configuration", "sacrebleu_reused")
+                attempt["previous_scoring"] = {key: run[key] for key in keys if key in run}
+                for key in keys:
+                    run.pop(key, None)
+                run["sacrebleu_status"] = "needs_scoring"
+            try:
+                collect_statistics(run, inputs, folder)
+            except Exception as error:
+                run["error"] = str(error)
+            save_checkpoint(report, folder)
+
+
+def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False, offline=None, create_html=None, command_runner=None):
+    """Resume frozen translation runs, then reuse the existing scoring recovery workflow."""
+    command_runner = command_runner or run_command
+    report_path = path if path.name == "report.json" else path / "report.json"
+    folder = report_path.parent.resolve()
+    original = report_path.read_bytes()
+    report = json.loads(original.decode("utf-8-sig"))
+    inputs = workflow_scorer.workflow_inputs(report, folder)
+    prompt_hash = hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest()
+    if report.get("prompt_module_sha256", prompt_hash) != prompt_hash:
+        raise ValueError("prompts.py changed since this workflow started; restore its original contents before resuming translations.")
+    if not isinstance(report.get("max_tokens"), int) or report["max_tokens"] <= 0:
+        raise ValueError("Saved workflow needs a positive max_tokens setting to resume the same generation configuration.")
+    expected_seed = None if translation_runner.is_tildeopen_model(report["model"]) else 42
+    if report.get("temperature", 0) != 0 or report.get("seed", expected_seed) != expected_seed:
+        raise ValueError("Saved temperature/seed does not match the translation runner.")
+    for run in report["runs"]:
+        state, fields = translation_context(report, run, inputs, folder)
+        read_checkpoint(workflow_scorer.workflow_path(folder, run["translation_csv"]), inputs, state, fields)
+    base_url = base_url or report.get("base_url", "http://127.0.0.1:1234")
+    timeout = timeout if timeout is not None else report.get("request_timeout_seconds", 300)
+    if finite_number(timeout) is None or timeout <= 0:
+        raise ValueError("Timeout must be positive")
+    (folder / "logs").mkdir(exist_ok=True)
+    backup = folder / "logs" / f"report_before_translation_resume_{datetime.now():%Y%m%d_%H%M%S_%f}.json"
+    backup.write_bytes(original)
+    if create_html is not None:
+        report["html_enabled"] = create_html
+    attempt = {"started_at_utc": datetime.now(timezone.utc).isoformat(), "base_url": base_url,
+               "timeout": timeout, "retry_completed": retry_completed, "previous_error": report.pop("error", None),
+               "report_backup": backup.relative_to(folder).as_posix()}
+    report.setdefault("translation_resumes", []).append(attempt)
+    report["status"] = "translating"
+    started = perf_counter()
+    print(f"Resuming translations: {folder}", flush=True)
+    try:
+        run_translation_stage(report, folder, inputs, base_url=base_url, timeout=timeout, resume=True,
+                              retry_completed=retry_completed, command_runner=command_runner)
+    except (Exception, KeyboardInterrupt) as error:
+        code = 130 if isinstance(error, KeyboardInterrupt) else 1
+        report["status"] = attempt["status"] = "interrupted" if code == 130 else "failed"
+        report["error"] = "Translation recovery interrupted; completed rows are retained." if code == 130 else str(error)
+        attempt["wall_seconds"] = report["last_translation_resume_seconds"] = perf_counter() - started
+        attempt["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
+        for run in report["runs"]:
+            try:
+                collect_statistics(run, inputs, folder)
+            except Exception as statistics_error:
+                run["error"] = str(statistics_error)
+        finalize_reports(report, folder, create_html=report.get("html_enabled", True) if create_html is None else create_html)
+        return code
+    attempt["status"] = "translations_completed"
+    attempt["wall_seconds"] = report["last_translation_resume_seconds"] = perf_counter() - started
+    attempt["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
+    save_checkpoint(report, folder)
+    return workflow_scorer.resume_workflow(folder, create_html=create_html, command_runner=command_runner, offline=offline)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
@@ -57,6 +209,8 @@ def main(argv=None):
     parser.add_argument("--comet-batch-size", type=int, default=4)
     parser.add_argument("--offline", action="store_true", help="Use only cached/local files for COMET")
     parser.add_argument("--no-html", action="store_true", help="Skip the automatic final HTML export")
+    parser.add_argument("--resume", type=Path, help="Resume translations in an existing workflow folder/report.json, then score and report")
+    parser.add_argument("--retry-completed", action="store_true", help="Regenerate completed translations as well during recovery")
     args = parser.parse_args(argv)
     if args.list_instructions:
         for name, value in prompts.INSTRUCTION_VARIANTS.items():
@@ -64,6 +218,15 @@ def main(argv=None):
             print(f"{name}: {', '.join(constants)}")
         print("TILDEOPEN_PROMPT_TEMPLATE: TildeOpen reference completion only")
         return 0
+    if args.resume:
+        supplied = argv if argv is not None else sys.argv[1:]
+        forbidden = {"--input", "--instructions", "--model", "--max-tokens", "--output-dir", "--comet-model", "--comet-device", "--comet-batch-size"}
+        if any(value.split("=", 1)[0] in forbidden for value in supplied):
+            parser.error("--resume uses the workflow's saved input, model, instructions and evaluation/generation settings; omit new-experiment options")
+        explicit = lambda flag: any(value.split("=", 1)[0] == flag for value in supplied)
+        return resume_benchmark(args.resume, base_url=args.base_url if explicit("--base-url") else None,
+                                timeout=args.timeout if explicit("--timeout") else None, retry_completed=args.retry_completed,
+                                offline=True if args.offline else None, create_html=False if args.no_html else None)
     if args.timeout <= 0 or args.comet_batch_size <= 0 or (args.max_tokens is not None and args.max_tokens <= 0):
         parser.error("Token limits, timeout and batch size must be positive")
     selections = [(name, *resolve_instruction(name)) for name in args.instructions]
@@ -99,6 +262,7 @@ def main(argv=None):
         "prompt_module_sha256": prompt_hash, "max_tokens": args.max_tokens,
         "temperature": 0, "seed": None if tilde else 42,
         "request_timeout_seconds": args.timeout, "comet_model": args.comet_model,
+        "base_url": args.base_url,
         "comet_device_requested": args.comet_device, "comet_batch_size": args.comet_batch_size,
         "comet_offline": args.offline, "html_enabled": not args.no_html,
         "python_executable": sys.executable, "runs": [],
@@ -124,28 +288,8 @@ def main(argv=None):
         code, _ = run_command([sys.executable, "-c", dependency_check], folder / "logs" / "dependencies.log")
         if code:
             raise RuntimeError("Dependency import failed. See logs/dependencies.log; no translation tests were started.")
-        for run in report["runs"]:
-            if hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest() != prompt_hash:
-                raise RuntimeError("prompts.py changed during the workflow. Start a new workflow to compare a consistent set of prompts.")
-            command = [sys.executable, "-u", str(ROOT / "translate.py"), "--input", str(snapshot),
-                       "--output", str(folder / run["translation_csv"]), "--model", model,
-                       "--base-url", args.base_url, "--timeout", str(args.timeout)]
-            if not tilde:
-                command.extend(["--instruction", run["instruction_variant"]])
-            if args.max_tokens is not None:
-                command.extend(["--max-tokens", str(args.max_tokens)])
-            print(f"\nRun {run['run_number']}/{len(selections)}: {run['instruction_variant']}", flush=True)
-            run["command"] = command
-            run["status"] = "translating"
-            save_checkpoint(report, folder)
-            try:
-                code, wall = run_command(command, folder / run["test_log"])
-                run["test_exit_code"], run["translation_wall_seconds"] = code, wall
-                collect_statistics(run, inputs, folder)
-                run["status"] = "translated" if code == 0 else "translation_errors"
-            except Exception as error:
-                run["status"], run["error"] = "translation_failed", str(error)
-            save_checkpoint(report, folder)
+        run_translation_stage(report, folder, inputs, base_url=args.base_url, timeout=args.timeout,
+                              retry_completed=args.retry_completed, command_runner=run_command)
         if hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest() != prompt_hash:
             raise RuntimeError("prompts.py changed during testing; prompt comparisons are inconclusive.")
         try:

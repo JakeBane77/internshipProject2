@@ -86,16 +86,17 @@
   <text x="714" y="599" class="small">save files</text>
   <path d="M 700 759 H 755 V 713 H 794" class="arrow dashed"/>
 
-  <rect x="800" y="790" width="350" height="147" class="box input"/>
-  <text x="820" y="819" class="heading">Recovery without translation</text>
-  <text x="820" y="846" class="body">score_workflow.py CLI:</text>
-  <text x="820" y="868" class="body">COMET → SacreBLEU → reports</text>
-  <text x="820" y="895" class="body">score_sacrebleu.py CLI:</text>
-  <text x="820" y="917" class="body">SacreBLEU → reports</text>
+  <rect x="800" y="790" width="350" height="179" class="box input"/>
+  <text x="820" y="819" class="heading">Resume saved work</text>
+  <text x="820" y="846" class="body">run_benchmark.py --resume:</text>
+  <text x="820" y="868" class="body">Translations → scoring → reports</text>
+  <text x="820" y="895" class="body">score_workflow.py: scores + reports</text>
+  <text x="820" y="917" class="body">score_sacrebleu.py: lexical + reports</text>
+  <text x="820" y="944" class="small">Completed translations are skipped by default.</text>
   <path d="M 975 790 V 743" class="arrow dashed"/>
 
   <path d="M 375 937 V 987" class="arrow"/>
-  <path d="M 1150 649 H 1170 V 967 H 975 V 987" class="arrow"/>
+  <path d="M 1150 649 H 1170 V 980 H 975 V 987" class="arrow"/>
   <rect x="50" y="995" width="1100" height="107" class="box report"/>
   <text x="70" y="1026" class="heading">7. compare_models.py — compare saved workflows</text>
   <text x="70" y="1052" class="body">Model comparisons: same prompt. Prompt comparisons: same model. Match datasets and recorded settings.</text>

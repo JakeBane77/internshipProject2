@@ -231,7 +231,7 @@ def build_comparison(reports):
             if run["run_number"] in seen_runs:
                 raise ValueError(f"Duplicate run number in {path}: {run['run_number']}")
             seen_runs.add(run["run_number"])
-            for key in ("translation_csv", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
+            for key in ("translation_csv", "translation_state", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
                 if run.get(key):
                     local_artifact(folder, run[key])
             if run.get("scored_csv") and not local_artifact(folder, run["scored_csv"]).is_file():
@@ -269,7 +269,7 @@ def build_comparison(reports):
                 "sacrebleu_configuration": run.get("sacrebleu_configuration"),
                 "sacrebleu_status": run.get("sacrebleu_status", "not_scored"),
                 "classification": "combined",
-                "artifacts": {key: run[key] for key in ("translation_csv", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
+                "artifacts": {key: run[key] for key in ("translation_csv", "translation_state", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
             }
             if not run["statistics"]["scored_segments"]:
                 notices.append(f"{entry['model']} / {entry['instruction_variant']}: no COMET scores; excluded from COMET rankings.")

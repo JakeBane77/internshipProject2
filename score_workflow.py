@@ -44,7 +44,7 @@ def workflow_inputs(report, folder):
         if run["run_number"] in numbers:
             raise ValueError("Duplicate instruction run number in workflow report.")
         numbers.add(run["run_number"])
-        for key in ("translation_csv", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
+        for key in ("translation_csv", "translation_state", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
             if run.get(key):
                 workflow_path(folder, run[key])
     return inputs

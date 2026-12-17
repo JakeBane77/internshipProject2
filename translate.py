@@ -18,6 +18,10 @@ from prompts import (
 )
 from src.csv_io import read_csv
 from src.classification import validate_classifications
+from src.translation_resume import (
+    backup_checkpoint, completed, output_lock, read_checkpoint, request_state,
+    save_rows, save_state, state_path,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -124,15 +128,33 @@ def main(argv=None, *, tilde_only=False):
         help="TildeOpen uses translate_tildeopen.py completion prompts; other models default to chat",
     )
     parser.add_argument("--input", type=Path, default=ROOT / "data" / "sample.csv")
-    parser.add_argument("--output", type=Path, help="New output CSV path; existing files are preserved")
+    parser.add_argument("--output", type=Path, help="Output CSV; existing files resume and skip completed translations by default")
+    parser.add_argument("--resume", action="store_true", help="Resume --output, including a historical input snapshot without classification")
+    parser.add_argument("--retry-completed", action="store_true", help="Request completed translations again as well; earlier outputs are backed up")
     parser.add_argument("--max-tokens", type=int, help="Output limit (default: 512; TildeOpen default defined in translate_tildeopen.py)")
     parser.add_argument("--timeout", type=float, default=300, help="Timeout per HTTP request in seconds")
     args = parser.parse_args(argv)
+    if args.resume and not args.output:
+        parser.error("--resume requires --output so the saved translations can be identified")
     if (args.max_tokens is not None and args.max_tokens <= 0) or args.timeout <= 0:
         parser.error("--max-tokens and --timeout must be positive")
 
     base_url = args.base_url.rstrip("/")
-    model = args.model or loaded_model(base_url, args.timeout)
+    saved = {}
+    if args.output and state_path(args.output).exists():
+        saved = json.loads(state_path(args.output).read_text(encoding="utf-8-sig"))
+    elif args.output and args.output.exists():
+        with args.output.open(encoding="utf-8-sig", newline="") as stream:
+            previous = next(csv.DictReader(stream), {})
+            saved = {"requested_model": previous.get("model"), "prompt_format": previous.get("prompt_format"),
+                     "instruction_variant": previous.get("instruction_variant")}
+    if args.instruction is None and saved.get("instruction_variant") in INSTRUCTION_VARIANTS:
+        args.instruction = saved["instruction_variant"]
+    if args.max_tokens is None:
+        args.max_tokens = saved.get("max_tokens")
+    if args.prompt_format == "auto" and saved.get("prompt_format"):
+        args.prompt_format = saved["prompt_format"]
+    model = args.model or saved.get("requested_model") or loaded_model(base_url, args.timeout)
     if tilde_only and not is_tildeopen_model(model):
         parser.error("translate_tildeopen.py requires a TildeOpen model. Use translate.py for other models.")
     if is_tildeopen_model(model):
@@ -159,7 +181,8 @@ def main(argv=None, *, tilde_only=False):
 
 def run_translations(args, model, prompt_format, request_builder, variant=None):
     """Run either model-specific request builder with the same output schema."""
-    examples = read_examples(args.input, require_classification=True)
+    resuming = bool(getattr(args, "resume", False) or (args.output and args.output.exists()))
+    examples = read_examples(args.input, require_classification=not resuming)
     base_url = args.base_url.rstrip("/")
     if variant is None:
         if prompt_format == "chat":
@@ -170,7 +193,6 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
     if output.resolve() == args.input.resolve():
         raise ValueError("Output must be different from the input CSV.")
     output.parent.mkdir(parents=True, exist_ok=True)
-    failures = 0
     print(f"Model: {model}", flush=True)
     print(f"Prompt format: {prompt_format}", flush=True)
     print(f"Instruction variant: {variant}", flush=True)
@@ -178,14 +200,27 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
         print("Using three independent translation examples for base-model completion.", flush=True)
     print(f"Output: {output.resolve()}", flush=True)
 
-    # UTF-8 BOM allows spreadsheet applications on Windows to recognize Lithuanian text.
-    # Exclusive creation prevents accidental replacement of earlier experiment results.
-    with output.open("x", encoding="utf-8-sig", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=OUTPUT_FIELDS)
-        writer.writeheader()
-        stream.flush()
+    fields = OUTPUT_FIELDS if "classification" in examples[0] else [field for field in OUTPUT_FIELDS if field != "classification"]
+    endpoint, payload = request_builder(model, examples[0]["source"], prompt_format, args.max_tokens)
+    state = request_state(args.input, model, prompt_format, variant, endpoint, payload)
+    retry_completed = getattr(args, "retry_completed", False)
+    with output_lock(output):
+        rows, repair_tail, has_state = read_checkpoint(output, examples, state, fields)
+        finished = sum(completed(row) for row in rows.values())
+        print(f"Resume: {finished}/{len(examples)} complete; {len(examples) - finished} missing/failed/unfinished.", flush=True)
+        if output.exists() and not has_state:
+            print("Legacy CSV has no saved generation settings; input, model, prompt format and instruction were validated against its rows.", flush=True)
+        if output.exists() and (finished != len(examples) or retry_completed or repair_tail):
+            print(f"Translation backup: {backup_checkpoint(output)}", flush=True)
+        if retry_completed:
+            rows = {}
+        save_state(output, state)
+        if not output.exists() or repair_tail or retry_completed:
+            save_rows(output, fields, [rows[row["id"]] for row in examples if row["id"] in rows])
         for index, example in enumerate(examples, start=1):
-            row = {field: example.get(field, "") for field in ("id", "classification", "category", "source", "reference")}
+            if example["id"] in rows and completed(rows[example["id"]]):
+                continue
+            row = {field: example.get(field, "") for field in ("id", "classification", "category", "source", "reference") if field in fields}
             row.update(
                 model=model, prompt_format=prompt_format, instruction_variant=variant,
                 prediction="", finish_reason="", error="",
@@ -218,14 +253,14 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
                     )
             except (RuntimeError, ValueError, KeyError, IndexError, TypeError) as error:
                 row["error"] = str(error)
-                failures += 1
             row["elapsed_seconds"] = f"{perf_counter() - started:.3f}"
-            writer.writerow(row)
-            stream.flush()
+            rows[example["id"]] = row
+            save_rows(output, fields, [rows[original["id"]] for original in examples if original["id"] in rows])
             status = f"ERROR: {row['error']}" if row["error"] else row["prediction"]
             print(f"[{index}/{len(examples)}] {example['id']}: {status}", flush=True)
 
-    print(f"Saved {len(examples)} rows to {output.resolve()} ({failures} errors).")
+    failures = sum(not completed(row) for row in rows.values())
+    print(f"Saved {len(rows)} rows to {output.resolve()} ({failures} errors; {0 if retry_completed else finished} completed rows skipped).")
     return 1 if failures else 0
 
 
@@ -235,6 +270,9 @@ if __name__ == "__main__":
     sys.stderr.reconfigure(encoding="utf-8")
     try:
         sys.exit(main())
+    except KeyboardInterrupt:
+        print("Translation interrupted; completed rows are saved. Run again with the same --output to resume.", file=sys.stderr, flush=True)
+        sys.exit(130)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         sys.exit(1)

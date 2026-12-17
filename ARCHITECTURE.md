@@ -24,7 +24,7 @@ One workflow uses one selected translation model. For example, 300 inputs and fi
 ## What happens during a benchmark
 
 1. **Prepare the experiment.** `run_benchmark.py` validates the dataset, resolves the model and instruction choices, creates a workflow folder, and copies the input to `input.csv`. It records hashes of the snapshot and prompts, plus generation and scoring settings.
-2. **Generate translations.** It starts `translate.py` as a child process for each selected instruction. Each CSV row becomes one HTTP request to the local LM Studio server. Responses, errors and request times are written to `translations/`.
+2. **Generate translations.** It starts `translate.py` as a child process for each selected instruction. Each CSV row becomes one HTTP request to the local LM Studio server. Responses, errors and request times are checkpointed atomically to `translations/`, with an adjacent request-state file. Recovery skips completed IDs and instruction runs by default.
 3. **Run COMET.** `score_workflow.py:score_workflow()` validates saved translations and reuses matching COMET outputs. It invokes `score_translations.py` in a child process for files that still need scores. The child loads a local COMET checkpoint through PyTorch and scores source/prediction/reference triples.
 4. **Run SacreBLEU.** `score_sacrebleu.py:score_workflow()` runs directly in the benchmark process. It saves per-ID BLEU and chrF++ diagnostics and corpus scores, or reuses valid existing outputs. It needs no model weights.
 5. **Produce reports.** Shared runtime code joins results by input ID and calculates completion, timing, score coverage, category scores, and placeholder/HTML preservation for Normal, Injection and Combined. `src/benchmark_reports.py` writes JSON, CSV and Markdown. `export_html.py` creates the portable HTML report and copies linked artifacts.
@@ -65,6 +65,8 @@ Use the project's virtual environment explicitly from PowerShell. A folder argum
 | --- | --- |
 | Generate translations, score them and create reports | `.\.venv\Scripts\python.exe run_benchmark.py` |
 | Translate a CSV without scoring | `.\.venv\Scripts\python.exe translate.py --input data/sample.csv` |
+| Resume translations, then scoring and reports | `.\.venv\Scripts\python.exe run_benchmark.py --resume results/YOUR_WORKFLOW` |
+| Resume a standalone translation CSV | `.\.venv\Scripts\python.exe translate.py --input data/sample.csv --output results/translations.csv` |
 | Recover COMET, then run/reuse SacreBLEU and refresh reports | `.\.venv\Scripts\python.exe score_workflow.py --workflow results/YOUR_WORKFLOW` |
 | Run/recover only BLEU and chrF++, then refresh reports | `.\.venv\Scripts\python.exe score_sacrebleu.py --workflow results/YOUR_WORKFLOW` |
 | Compare saved workflows | `.\.venv\Scripts\python.exe compare_models.py` |
@@ -79,6 +81,10 @@ Without an explicit workflow, scoring recovery selects the latest `results/teste
 ```mermaid
 flowchart TD
     A[Existing workflow: snapshot, report.json and translation CSVs]
+    A --> R[run_benchmark.py --resume]
+    R --> T[Skip completed translations; retry missing or failed IDs]
+    T <--> L[LM Studio for remaining requests]
+    T --> D
     A --> B[score_workflow.py CLI: resume_workflow]
     A --> C[score_sacrebleu.py CLI]
     B --> D[Run or reuse COMET outputs]
@@ -87,7 +93,9 @@ flowchart TD
     E --> F[Recalculate statistics and create updated reports]
 ```
 
-Recovery uses saved translations without contacting LM Studio. Matching, complete score artifacts are reused; incomplete or invalid outputs are rescored at the instruction-file level. Workflow recovery backs up `report.json`; earlier score artifacts and HTML exports are retained. Run recovery after the original workflow has stopped so that two processes do not write the same report.
+Scoring-only recovery uses saved translations without contacting LM Studio. Translation recovery uses the same saved input/model/prompts/settings and calls LM Studio only for missing, failed or unfinished rows; it then continues through both scoring stages and reporting. Matching score artifacts are reused; changed translation CSVs invalidate their scores. Workflow recovery backs up `report.json`; earlier translation backups, score artifacts and HTML exports are retained. Run recovery after the original workflow has stopped so that two processes do not write the same report.
+
+`src/translation_resume.py` validates input/request fingerprints and saved IDs, holds an OS output lock, and saves each result by atomically replacing the CSV. Locks are released on process termination. A malformed final record can be retried after backing up the file; earlier corruption is rejected. `.state.json` stores the requested model, format/variant, token limit and fingerprints. `--retry-completed` regenerates every row with the same settings, retaining the previous output as a backup. Older CSVs without state can be checked only against their saved row metadata; see the README for that limitation.
 
 The names are easy to confuse: **`score_workflow.py:score_workflow()` handles the COMET stage only**. The same file's **`resume_workflow()` coordinates COMET, SacreBLEU and reporting**. `run_benchmark.py` calls the two scoring stages itself. `score_sacrebleu.py:score_workflow()` handles lexical scoring only.
 
@@ -103,6 +111,7 @@ The names are easy to confuse: **`score_workflow.py:score_workflow()` handles th
 | [`score_translations.py`](score_translations.py) | Local COMET loading/inference and individual CSV scoring outputs. |
 | [`score_sacrebleu.py`](score_sacrebleu.py) | BLEU/chrF++ calculation, signatures, output validation/cache and standalone lexical recovery. |
 | [`src/benchmark_runtime.py`](src/benchmark_runtime.py) | Child-process execution/logging, alignment, statistics and report finalization. |
+| [`src/translation_resume.py`](src/translation_resume.py) | Durable translation checkpoints, request-state validation, output locks, backups and recovery of a truncated tail. |
 | [`src/benchmark_reports.py`](src/benchmark_reports.py) | Report schema, column explanations, progress JSON and final Markdown/CSV rendering. |
 | [`export_html.py`](export_html.py) | Markdown-to-HTML export, benchmark charts and portable artifact copying. |
 | [`compare_models.py`](compare_models.py) | Workflow selection, model/prompt grouping, shared-ID comparisons, ranks and comparison data exports. |
@@ -125,6 +134,8 @@ data/
 results/tester_<timestamp>/
   input.csv                          Exact input snapshot
   translations/                      One translation CSV per instruction run
+    *.state.json                     Input/request fingerprints and saved generation settings
+    translation_backups/             Prior CSV/state files retained during retries
   comet/scoring_<timestamp>/         COMET CSVs and summary metadata
   sacrebleu/                         BLEU/chrF++ CSVs and summary metadata
   logs/                              Dependency/translation/COMET logs and report backups

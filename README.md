@@ -20,7 +20,7 @@ Load one language model in LM Studio and start its local server at `http://127.0
 .\.venv\Scripts\python.exe run_benchmark.py
 ```
 
-The default workflow uses the **45 rows** in `data/sample.csv` and runs five instructions sequentially: `injection_resistant`, `strict_json`, `contrastive`, `lithuanian_guard`, and `final_check`. That makes 225 independent translation requests. The stage order is **translation → COMET → SacreBLEU BLEU/chrF++ → reports**. It creates Markdown, CSV, JSON, and a portable HTML report under a new `results/tester_<timestamp>/` folder. Open the printed `report.html` path in a browser. Lexical scoring still runs if COMET fails; Ctrl+C stops the workflow, which can be resumed with the scoring commands below.
+The default workflow uses the **45 rows** in `data/sample.csv` and runs five instructions sequentially: `injection_resistant`, `strict_json`, `contrastive`, `lithuanian_guard`, and `final_check`. That makes 225 independent translation requests. The stage order is **translation → COMET → SacreBLEU BLEU/chrF++ → reports**. It creates Markdown, CSV, JSON, and a portable HTML report under a new `results/tester_<timestamp>/` folder. Open the printed `report.html` path in a browser. Lexical scoring still runs if COMET fails. After a stop or crash, use `run_benchmark.py --resume WORKFLOW` to finish translations and scoring; the scoring-only recovery commands below leave translations unchanged.
 
 The first COMET run may download checkpoint, encoder, and tokenizer files. Evaluation then runs locally in Python; translation text is not sent to a remote scoring API. The workflow reuses the selected LM Studio model; load the next model yourself before starting its comparison run.
 
@@ -49,6 +49,8 @@ Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `run_benchmark.p
 | `--offline` | Require cached/local COMET, encoder, and tokenizer files. |
 | `--output-dir` | Parent for the new workflow folder; `results/`. |
 | `--no-html` | Generate Markdown, CSV, and JSON without HTML. |
+| `--resume PATH` | Continue an existing workflow folder or report.json; skip completed translations, then score and refresh reports. |
+| `--retry-completed` | Regenerate completed translations as well, keeping backups. Default recovery skips them. |
 
 Translation is sequential: one source per request, or 300 requests per instruction on the full dataset. COMET batch size controls scoring only. A longer instruction does not require increasing batch size. LM Studio controls model loading, GPU offload, context length, precision, and quantization.
 
@@ -151,6 +153,47 @@ The shared reader rejects duplicate/empty headers, missing or extra cells, and m
 
 The test set and glossary describe fictional products and scenarios. Lithuanian references are generated and self-reviewed drafts; have a fluent Lithuanian speaker review them before drawing final conclusions. Alternative fluent translations can also be correct. The glossary documents reference terminology; the runner does not inject it or automatically grade terminology compliance. Keep final evaluation data separate from examples used to tune instructions.
 
+## Resume interrupted translations
+
+Resume a saved benchmark after the original process has stopped. Load the original translation model in LM Studio if there are still requests to run:
+
+```powershell
+.\.venv\Scripts\python.exe run_benchmark.py --resume results/my_workflow
+
+# report.json is also accepted:
+.\.venv\Scripts\python.exe run_benchmark.py --resume results/my_workflow/report.json
+
+# Explicitly regenerate completed rows too, retaining prior CSVs as backups:
+.\.venv\Scripts\python.exe run_benchmark.py --resume results/my_workflow --retry-completed
+```
+
+By default, recovery skips complete, nonempty translations with no recorded error and a normal stop reason (or an empty historical finish reason). It retries missing IDs, empty/error responses and unfinished generations such as `finish_reason="length"`. Entire completed instruction runs are skipped without launching the translator. Updated rows replace their prior ID; they are not appended as duplicates.
+
+The workflow's **saved input snapshot, model, instruction definitions, token limit, temperature and seed** are reused. The input snapshot and prompt module are validated before recovery changes the report. New-experiment options such as `--input`, `--instructions`, `--model` and `--max-tokens` cannot be combined with benchmark `--resume`; use a new workflow to change them. `--base-url` and `--timeout` can override connection settings, while `--offline` and `--no-html` control scoring access/export. Otherwise the saved settings are reused.
+
+After translation, recovery runs/reuses COMET, then SacreBLEU, and refreshes the normal/injection/combined reports. If a translation CSV changes, its previous score references are archived and matching scores are recomputed. Other completed runs can reuse their scores. Earlier scoring files and HTML exports remain available. No LM Studio calls are made for completed translations; an entirely complete translation stage can resume scoring with the translation server offline.
+
+For standalone translation, reuse the **same output path**; existing outputs resume automatically:
+
+```powershell
+# Initial run:
+.\.venv\Scripts\python.exe translate.py --input data/sample.csv --output results/translations.csv --model YOUR_MODEL_ID --instruction strict_json
+
+# Continue the same CSV after an interruption:
+.\.venv\Scripts\python.exe translate.py --input data/sample.csv --output results/translations.csv
+
+# Retry all rows with the same generation configuration:
+.\.venv\Scripts\python.exe translate.py --input data/sample.csv --output results/translations.csv --retry-completed
+```
+
+The adjacent `.state.json` stores the requested model, prompt format/variant, token limit and input/request fingerprints, so standalone recovery can reuse saved settings without model detection. Changed input/model/prompt/generation settings are rejected; choose a new output file for a different experiment. `translate_tildeopen.py` uses the same checkpoint/recovery mechanism. `translate.py --resume --input SNAPSHOT --output CSV` explicitly enables recovery, including historical snapshots without classification. Standalone translation recovery does not regenerate scoring or reports; use benchmark recovery for that.
+
+Each completed request is saved using a temporary CSV, a filesystem flush and atomic replacement. A crash during writing leaves the previous complete checkpoint intact. A previously truncated final CSV record can be backed up and retried; corruption earlier in the file, duplicate IDs and mismatched source/reference/classification/category metadata are rejected. An OS file lock prevents concurrent writers to the same translation CSV and is released automatically when the process exits, including forced termination.
+
+Before retrying existing rows or repairing a tail, the prior CSV/state is copied into `translations/translation_backups/` for benchmarks, or an adjacent `translation_backups/` directory for standalone output. Benchmark recovery also saves `logs/report_before_translation_resume_<timestamp>.json` and separate retry logs. JSON records per-run `translation_attempts`, whole-workflow `translation_resumes`, and `last_translation_resume_seconds`. Original workflow wall time is retained; observed per-run translation-process durations accumulate across attempts. Per-ID request times describe the currently retained response for each ID.
+
+Older standalone CSVs without a state file can resume after validating their saved row metadata. Their original token limit and full prompt text were not recorded in the CSV, so supply the original settings; current settings are recorded for subsequent resumes. Benchmark recovery additionally checks the saved report. Historical rows without classification keep their original schema and remain combined-only in reports. An interrupted HTTP request whose result was never saved will be requested again.
+
 ## Results and statistics
 
 Each workflow folder contains:
@@ -158,6 +201,8 @@ Each workflow folder contains:
 ```text
 input.csv                         Exact input snapshot used by every instruction
 translations/NN_<instruction>.csv Per-ID translation results
+translations/NN_<instruction>.state.json Saved request settings for translation recovery
+translations/translation_backups/       Earlier CSV/state files when retrying saved output
 comet/scoring_<timestamp>/        Scored CSVs and summaries for each scoring attempt
 sacrebleu/                        Per-ID BLEU/chrF++ CSVs and corpus summaries
 logs/                             Dependency, translation, and scoring logs
@@ -373,7 +418,7 @@ If model detection fails, load exactly one language model or pass its LM Studio 
 
 | File | Purpose |
 | --- | --- |
-| `run_benchmark.py` | Run translation instruction variants, COMET, BLEU/chrF++ scoring, and reports. |
+| `run_benchmark.py` | Run or resume translation instruction variants, COMET, BLEU/chrF++ scoring, and reports. |
 | `translate.py` | Translate a dataset through LM Studio. |
 | `translate_tildeopen.py` | TildeOpen request builder and direct translation command. |
 | `score_translations.py` | Score translation CSVs with the local COMET library. |
@@ -383,7 +428,7 @@ If model detection fails, load exactly one language model or pass its LM Studio 
 | `compare_models.py` | Compare saved model results and generate cross-model reports. |
 | `prompts.py` | Instruction presets, source formatting, and completion examples. |
 
-Shared process execution, statistics, and report finalization live in `src/benchmark_runtime.py`. Report schemas/rendering live in `src/benchmark_reports.py`, classification validation/subset selection in `src/classification.py`, heatmap cohort/shared-set calculations in `src/comparison_heatmaps.py`, comparison tables/heatmaps/charts in `src/comparison_report.py`, HTML preservation checks in `src/html_preservation.py`, and CSV structure validation in `src/csv_io.py`.
+Shared process execution, statistics, and report finalization live in `src/benchmark_runtime.py`. Atomic translation checkpoints, locks, request fingerprints and resume validation live in `src/translation_resume.py`. Report schemas/rendering live in `src/benchmark_reports.py`, classification validation/subset selection in `src/classification.py`, heatmap cohort/shared-set calculations in `src/comparison_heatmaps.py`, comparison tables/heatmaps/charts in `src/comparison_report.py`, HTML preservation checks in `src/html_preservation.py`, and CSV structure validation in `src/csv_io.py`.
 
 Saved workflow folders keep the `results/tester_<timestamp>/` naming format and remain readable by the renamed commands. Generated experiments and comparisons are ignored under `results/` and `crossCompare/`.
 

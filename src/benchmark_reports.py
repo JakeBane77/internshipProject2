@@ -142,6 +142,8 @@ def save_reports(report, folder):
     for run in runs:
         lines.extend([f"## Run {run['run_number']}: {cell(run['instruction_variant'])}", "",
                       f"[Translations]({run['translation_csv']}) · [Test log]({run['test_log']})", ""])
+        if run.get("translation_state") and (folder / run["translation_state"]).is_file():
+            lines.extend([f"[Translation resume settings]({run['translation_state']})", ""])
         if run.get("scored_csv"):
             lines.extend([f"[COMET scores]({run['scored_csv']}) · [COMET summary]({run['comet_summary']})", ""])
         if run.get("sacrebleu_csv"):
