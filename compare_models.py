@@ -26,6 +26,8 @@ SUMMARY_FIELDS = [
     "quality_rank", "min_comet_score", "min_comet_score_ids", "avg_prompt_time_seconds",
     "median_prompt_time_seconds", "p95_prompt_time_seconds", "translation_wall_seconds",
     "placeholder_preservation_rate", "html_preservation_rate",
+    "sacrebleu_status", "sacrebleu_scored_segments", "sacrebleu_coverage", "corpus_bleu", "corpus_chrfpp",
+    "common_corpus_bleu", "common_corpus_chrfpp", "lexical_common_scored_segments", "bleu_rank", "chrfpp_rank",
 ]
 
 
@@ -119,7 +121,53 @@ def compare_group(group, members, notices, *, prompts=False):
                       "wins_a": sum(row["delta_a_minus_b"] > 0 for row in deltas),
                       "wins_b": sum(row["delta_a_minus_b"] < 0 for row in deltas),
                       "ties": sum(row["delta_a_minus_b"] == 0 for row in deltas), "segments": deltas})
+    compare_lexical(group, members, pairs, notices, metric_key=metric_key, identity_key=identity_key)
     return pairs
+
+
+def compare_lexical(group, members, pairs, notices, *, metric_key, identity_key):
+    """Independent coverage and corpus aggregation for each lexical comparison."""
+    from score_sacrebleu import corpus_scores
+    scored = [entry for entry in members if entry["statistics"].get("sacrebleu_scored_segments")]
+    configs = {json.dumps(entry.get("sacrebleu_configuration"), sort_keys=True) for entry in scored}
+    compatible = len(configs) <= 1
+    maps = {entry["id"]: {s["id"]: s for s in entry["segments"] if s.get("chrfpp_score") is not None} for entry in scored}
+    common = set.intersection(*(set(rows) for rows in maps.values())) if maps and compatible else set()
+    group["common_sacrebleu_ids"] = sorted(common)
+    group["sacrebleu_configuration"] = scored[0].get("sacrebleu_configuration") if scored and compatible else None
+    if not compatible:
+        notices.append(f"{group['id']}: different SacreBLEU signatures; shared lexical scores, ranks and paired comparisons are unavailable.")
+    distinct = len({entry[identity_key] for entry in scored})
+    for entry in members:
+        values = corpus_scores(maps[entry["id"]][key] for key in sorted(common)) if common and entry["id"] in maps else corpus_scores([])
+        entry.setdefault(metric_key, {}).update({"common_" + key: value for key, value in values.items()},
+                                               lexical_common_scored_segments=len(common) if entry["id"] in maps else 0,
+                                               bleu_rank=None, chrfpp_rank=None)
+    for metric, rank in (("common_corpus_bleu", "bleu_rank"), ("common_corpus_chrfpp", "chrfpp_rank")):
+        if distinct >= 2 and common:
+            for entry in scored:
+                entry[metric_key][rank] = 1 + sum(other[metric_key][metric] > entry[metric_key][metric] for other in scored)
+    if not compatible:
+        return
+    for first, second in itertools.combinations(scored, 2):
+        if first[identity_key] == second[identity_key]:
+            continue
+        pair = next((pair for pair in pairs if pair["entry_a"] == first["id"] and pair["entry_b"] == second["id"]), None)
+        if pair is None:
+            pair = {"group": group["id"], "entry_a": first["id"], "entry_b": second["id"],
+                    **{f"{name}_{side}": entry[name] for side, entry in (("a", first), ("b", second))
+                       for name in ("model", "instruction_sha256")},
+                    "instruction_a": first["instruction_variant"], "instruction_b": second["instruction_variant"],
+                    "shared_segments": 0, "mean_a": None, "mean_b": None, "mean_delta": None,
+                    "wins_a": 0, "wins_b": 0, "ties": 0, "segments": []}
+            pairs.append(pair)
+        a, b = maps[first["id"]], maps[second["id"]]
+        shared = sorted(a.keys() & b.keys())
+        values_a, values_b = corpus_scores(a[key] for key in shared), corpus_scores(b[key] for key in shared)
+        pair["lexical_shared_ids"] = shared
+        pair["lexical_scores"] = {metric: {"score_a": values_a[metric], "score_b": values_b[metric],
+                                                 "delta_a_minus_b": values_a[metric] - values_b[metric] if shared else None}
+                                  for metric in ("corpus_bleu", "corpus_chrfpp")}
 
 
 def prompt_comparisons(entries, notices):
@@ -180,7 +228,7 @@ def build_comparison(reports):
             if run["run_number"] in seen_runs:
                 raise ValueError(f"Duplicate run number in {path}: {run['run_number']}")
             seen_runs.add(run["run_number"])
-            for key in ("translation_csv", "scored_csv", "comet_summary", "test_log"):
+            for key in ("translation_csv", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
                 if run.get(key):
                     local_artifact(folder, run[key])
             if run.get("scored_csv") and not local_artifact(folder, run["scored_csv"]).is_file():
@@ -215,10 +263,14 @@ def build_comparison(reports):
                 "comet_device": run.get("comet_device", report.get("comet_device_requested")),
                 "error": run.get("error", ""), "source_report": str(path),
                 "statistics": run["statistics"], "segments": run["segments"],
-                "artifacts": {key: run[key] for key in ("translation_csv", "scored_csv", "comet_summary", "test_log") if run.get(key)},
+                "sacrebleu_configuration": run.get("sacrebleu_configuration"),
+                "sacrebleu_status": run.get("sacrebleu_status", "not_scored"),
+                "artifacts": {key: run[key] for key in ("translation_csv", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
             }
             if not run["statistics"]["scored_segments"]:
-                notices.append(f"{entry['model']} / {entry['instruction_variant']}: no COMET scores; excluded from quality rankings.")
+                notices.append(f"{entry['model']} / {entry['instruction_variant']}: no COMET scores; excluded from COMET rankings.")
+            if not run["statistics"].get("sacrebleu_scored_segments"):
+                notices.append(f"{entry['model']} / {entry['instruction_variant']}: no BLEU/chrF++ scores; run score_sacrebleu.py --workflow {folder.name} to add them.")
             entries.append(entry)
     if not entries:
         raise ValueError("Selected reports contain no instruction runs.")
@@ -249,7 +301,7 @@ def write_comparison(comparison, output_parent):
                 entry["report_link"] = f"assets/source_{source['source_index']:02}/report.json"
                 entry["artifact_links"] = {
                     label: f"assets/source_{source['source_index']:02}/" + quote(local_artifact(origin, entry["artifacts"][key]).relative_to(origin).as_posix(), safe="/")
-                    for key, label in (("translation_csv", "Translations"), ("scored_csv", "Scores"))
+                    for key, label in (("translation_csv", "Translations"), ("scored_csv", "COMET scores"), ("sacrebleu_csv", "BLEU / chrF++ scores"), ("sacrebleu_summary", "SacreBLEU settings"))
                     if entry["artifacts"].get(key) and local_artifact(origin, entry["artifacts"][key]).is_file()
                 }
         for name in sorted(names):
@@ -275,7 +327,7 @@ def write_comparison(comparison, output_parent):
             row["min_comet_score_ids"] = json.dumps(row["min_comet_score_ids"], ensure_ascii=False)
             writer.writerow(row)
     segment_fields = ["group", "prompt_group", "entry_id", "model", "instruction_variant", "id", "category", "successful",
-                      "elapsed_seconds", "comet_score", "translation_error", "comet_error"]
+                      "elapsed_seconds", "comet_score", "bleu_score", "chrfpp_score", "translation_error", "comet_error", "sacrebleu_error"]
     with (folder / "segments.csv").open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=segment_fields, extrasaction="ignore")
         writer.writeheader()

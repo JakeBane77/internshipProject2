@@ -44,7 +44,7 @@ def workflow_inputs(report, folder):
         if run["run_number"] in numbers:
             raise ValueError("Duplicate instruction run number in workflow report.")
         numbers.add(run["run_number"])
-        for key in ("translation_csv", "scored_csv", "comet_summary", "test_log"):
+        for key in ("translation_csv", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
             if run.get(key):
                 workflow_path(folder, run[key])
     return inputs
@@ -154,6 +154,14 @@ def score_workflow(report, folder, *, model=None, device=None, batch_size=None, 
     candidates = [] if force else saved_summaries(comet_folder, attempt)
     pending = []
     for run in report["runs"]:
+        if run.get("sacrebleu_summary"):
+            from score_sacrebleu import read_output
+            try:
+                read_output(workflow_path(folder, run["sacrebleu_summary"]), workflow_path(folder, run["translation_csv"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                run.pop("sacrebleu_summary", None)
+                run.pop("sacrebleu_csv", None)
+                run["sacrebleu_status"] = "needs_rescoring"
         for key in SCORE_KEYS:
             run.pop(key, None)
         run.pop("statistics", None)
@@ -238,7 +246,9 @@ def resume_workflow(path, *, create_html=None, command_runner=None, **options):
         stage_code = score_workflow(report, folder, command_runner=command_runner, **options)
         if stage_code == 130:
             raise KeyboardInterrupt
-        if all(run["status"] == "completed" for run in report["runs"]) and not report.get("error"):
+        from score_sacrebleu import score_workflow as score_lexical
+        lexical_code = score_lexical(report, folder)
+        if all(run["status"] == "completed" for run in report["runs"]) and not report.get("error") and lexical_code == 0:
             report["status"], code = "completed", 0
         else:
             report["status"] = "partial" if any(run.get("statistics", {}).get("successful_segments", 0) for run in report["runs"]) else "failed"

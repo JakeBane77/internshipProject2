@@ -16,8 +16,12 @@ EXPLANATIONS = {
     "Scored": "Number of IDs with COMET scores, shown as scored / expected in the performance table. Missing scores remain unavailable, never zero.",
     "Success": "Complete error-free translations / expected IDs; this is completion, not translation quality.",
     "Lowest IDs": "All input IDs tied for the lowest available score, preserving leading zeros.",
-    "A − B": "Mean paired COMET difference on IDs scored by both entries. Positive values favor A. Different checkpoints cannot be compared directly.",
+    "A − B": "Difference on IDs scored by both entries: segment-mean difference for COMET, recomputed corpus-score difference for BLEU/chrF++. Positive values favor A. Requires matching scoring settings.",
     "A / B / ties": "Number of paired segments with a strictly higher score for A, a strictly higher score for B, or exactly equal scores. Not statistical significance.",
+    "BLEU rank": "Rank by shared-ID corpus BLEU. Requires at least two distinct models or prompts with scores and a nonempty shared lexical set. Ties share a rank.",
+    "chrF++ rank": "Rank by shared-ID corpus chrF++. Independent of COMET rankings; no significance test is implied.",
+    "Lexical shared IDs": "IDs scored by every entry with lexical scores in the group. Computed independently of the COMET shared set.",
+    "Sentence scores": "Per-ID BLEU and chrF++ range from 0 to 100. Sentence BLEU uses effective order for short strings. Distribution plots show these diagnostic scores; corpus scores are never averages of sentence scores.",
 }
 
 
@@ -58,6 +62,10 @@ def comparison_tables(report, *, prompts=False):
             escape(", ".join(stats["min_comet_score_ids"])) or "—",
             number(stats["avg_prompt_time_seconds"], 3), number(stats["p95_prompt_time_seconds"], 3),
             number(stats["placeholder_preservation_rate"], 3), number(stats["html_preservation_rate"], 3),
+            str(stats.get("sacrebleu_scored_segments", 0)), number(stats.get("corpus_bleu")), number(stats.get("corpus_chrfpp")),
+            number(stats.get("common_corpus_bleu")), number(stats.get("common_corpus_chrfpp")),
+            str(stats.get("lexical_common_scored_segments", 0)), number(stats.get("bleu_rank"), 0), number(stats.get("chrfpp_rank"), 0),
+            escape(entry.get("sacrebleu_status", "not_scored")),
             " · ".join(links),
         ]))
         for category, values in stats["by_category"].items():
@@ -66,25 +74,33 @@ def comparison_tables(report, *, prompts=False):
                 str(values["scored_segments"]), number(values["mean_comet_score"]),
                 number(values["min_comet_score"]), escape(", ".join(values["min_comet_score_ids"])) or "—",
                 number(values["avg_prompt_time_seconds"], 3),
+                str(values.get("sacrebleu_scored_segments", 0)), number(values.get("corpus_bleu")), number(values.get("corpus_chrfpp")),
             ]))
     for pair in report["prompt_pairs"] if prompts else report["pairs"]:
         label_a = pair["instruction_a"] + f" [{pair['instruction_sha256_a'][:8]}]" if prompts else pair["model_a"]
         label_b = pair["instruction_b"] + f" [{pair['instruction_sha256_b'][:8]}]" if prompts else pair["model_b"]
         pairs.append((pair["group"], [pair["entry_a"], pair["entry_b"]], [
             escape(pair["entry_a"] + " · " + label_a), escape(pair["entry_b"] + " · " + label_b),
-            str(pair["shared_segments"]), number(pair["mean_a"]), number(pair["mean_b"]),
+            "COMET", str(pair["shared_segments"]), number(pair["mean_a"]), number(pair["mean_b"]),
             number(pair["mean_delta"]), f'{pair["wins_a"]} / {pair["wins_b"]} / {pair["ties"]}',
         ]))
+        for metric, scores in pair.get("lexical_scores", {}).items():
+            pairs.append((pair["group"], [pair["entry_a"], pair["entry_b"]], [
+                escape(pair["entry_a"] + " · " + label_a), escape(pair["entry_b"] + " · " + label_b),
+                "BLEU" if metric == "corpus_bleu" else "chrF++", str(len(pair["lexical_shared_ids"])),
+                number(scores["score_a"]), number(scores["score_b"]), number(scores["delta_a_minus_b"]), "—",
+            ]))
     suffix = "-prompts" if prompts else ""
     performance_table = table(["Entry", "Model", "Instruction", "Status", "Rank", "Success", "Scored", "COMET mean",
                                "Shared-ID COMET", "Shared IDs", "Lowest COMET", "Lowest IDs", "Avg request (s)", "P95 (s)",
-                               "Placeholder preservation", "HTML preservation", "Artifacts"], performance, "performance" + suffix)
-    paired_table = table(["A", "B", "Shared IDs", "A mean", "B mean", "A − B", "A / B / ties"], pairs, "paired" + suffix)
-    category_table = table(["Entry", "Model", "Instruction", "Category", "Total segments", "Scored", "COMET mean", "Lowest COMET", "Lowest IDs", "Avg request (s)"], categories, "categories" + suffix)
+                               "Placeholder preservation", "HTML preservation", "Lexically scored", "BLEU", "chrF++",
+                               "Shared-ID BLEU", "Shared-ID chrF++", "Lexical shared IDs", "BLEU rank", "chrF++ rank", "SacreBLEU status", "Artifacts"], performance, "performance" + suffix)
+    paired_table = table(["A", "B", "Metric", "Shared IDs", "A score", "B score", "A − B", "A / B / ties"], pairs, "paired" + suffix)
+    category_table = table(["Entry", "Model", "Instruction", "Category", "Total segments", "Scored", "COMET mean", "Lowest COMET", "Lowest IDs", "Avg request (s)", "Lexically scored", "BLEU", "chrF++"], categories, "categories" + suffix)
     dimension = "prompt" if prompts else "model"
     return f'''<section data-view="{dimension}s" {'hidden' if prompts else ''}><h2>Performance comparison</h2>
 <p>Shared-ID means use IDs scored by every entry that has scores in this group. Unscored entries remain visible but are excluded from that intersection and from rankings. A dash means unavailable. Preservation rates are fractions from 0 to 1.</p>{performance_table}
-<h2>Paired {dimension} comparisons</h2><p>Each pair uses its own shared scored IDs. Positive A − B favors A. Wins and ties compare raw scores exactly, without a significance threshold.</p>{paired_table}
+<h2>Paired {dimension} comparisons</h2><p>Each pair uses its own shared scored IDs per metric. COMET uses segment means; BLEU and chrF++ are recomputed corpus scores, not sentence averages. Positive A − B favors A. Wins and ties apply only to COMET, without a significance threshold.</p>{paired_table}
 <details><summary>Category performance</summary><p>Category means use each entry's available scores; compare coverage before interpreting differences. Small categories may contain a single segment.</p>{category_table}</details></section>'''
 
 
@@ -97,28 +113,34 @@ def render_comparison(report):
     notices = "".join(f"<li>{escape(notice)}</li>" for notice in report["notices"])
     definitions = "".join(f"<dt>{escape(label)}</dt><dd>{escape(description)}</dd>" for label, description in EXPLANATIONS.items())
     data = json.dumps(report, ensure_ascii=True, allow_nan=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    chart_cards = "".join(f'<section class="chart-card"><h2>{title}</h2><div id="{identifier}" class="chart"></div></section>' for identifier, title in [
-        ("quality-chart", "Quality on shared scored IDs"), ("time-chart", "Average translation request time"),
-        ("distribution-chart", "Score distribution on shared IDs"), ("scatter-chart", "Quality versus request time"),
-    ])
+    chart_cards = "".join(
+        f'<section class="chart-card"><h2>{title}</h2><div id="{kind}-chart{suffix}" class="chart"></div></section>'
+        for kind in ("quality", "distribution", "scatter")
+        for suffix, metric in (("", "COMET"), ("-bleu", "BLEU"), ("-chrfpp", "chrF++"))
+        for title in [{"quality": f"{metric} on shared scored IDs",
+                       "distribution": f"{metric} {'segment' if metric == 'COMET' else 'sentence'} score distribution",
+                       "scatter": f"{metric} versus request time"}[kind]]
+    )
+    chart_cards += '<section class="chart-card timing-chart"><h2>Average translation request time</h2><div id="time-chart" class="chart"></div></section>'
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Translation model and prompt comparison</title><style>{STYLE}
 .page{{max-width:1800px}}.controls,.chart-card,.notice{{background:white;border:1px solid var(--line);border-radius:12px;padding:20px;margin:18px 0}}
 .controls label{{display:inline-flex;align-items:center;gap:6px;margin:5px 16px 5px 0}}select,input[type=search]{{font:inherit;padding:8px;max-width:100%}}
-.charts{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}}.chart-card{{margin:0}}.chart-card h2{{font-size:18px}}
+.charts{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}}.chart-card{{margin:0}}.chart-card h2{{font-size:18px}}.timing-chart{{grid-column:1/-1}}
 .chart svg{{width:100%;height:auto;min-height:180px}}.chart text{{font-family:Segoe UI,Arial,sans-serif;fill:var(--ink)}}
 th button{{background:transparent;border:0;text-align:left;font:inherit;font-weight:600;cursor:pointer;color:inherit}}[hidden]{{display:none!important}}
 .legend span{{display:inline-block;margin:4px 18px 4px 0}}.legend i{{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px}}
 dt{{font-weight:600}}dd{{margin-bottom:10px}}.notice{{border-left:4px solid #d99024}}td:last-child a{{white-space:nowrap}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}}
-@media(max-width:1000px){{.charts{{grid-template-columns:1fr}}}}@media print{{.controls,.toolbar{{display:none}}.chart-card{{break-inside:avoid}}}}
+@media(max-width:1250px){{.charts{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}@media(max-width:900px){{.charts{{grid-template-columns:1fr}}}}@media print{{.controls,.toolbar{{display:none}}.chart-card{{break-inside:avoid}}}}
 </style></head><body><main class="page"><header class="topbar"><div><div class="eyebrow">TRANSLATION BENCHMARK</div><h1>Model and prompt comparison</h1></div>
 <nav class="downloads"><a href="summary.csv" download>Model summary CSV</a><a href="prompt_summary.csv" download>Prompt summary CSV</a><a href="segments.csv" download>Per-ID CSV</a><a href="comparison.json" download>Detailed JSON</a></nav></header>
 <p>{len(models)} models · {len(report['sources'])} saved workflows · {len(report['entries'])} instruction runs. Generated {escape(report['created_at_utc'])}.</p>
 <p>Compare different models using the same prompt, or different prompts using the same model. Groups require matching input IDs/text/references, COMET checkpoint, output limit, temperature and seed. Charts and rankings compare the selected group only. Model runtime, quantization and warm-up can still affect timing; these reports do not establish statistical significance.</p>
 <div class="controls"><label>Comparison type <select id="comparison-type"><option value="models" {'' if default_prompt_view else 'selected'}>Models with the same prompt</option><option value="prompts" {'selected' if default_prompt_view else ''} {'' if report['prompt_groups'] else 'disabled'}>Prompts on the same model</option></select></label>
 <label>Comparison group <select id="group-choice"></select></label><p id="group-details"></p>
+<p>COMET, BLEU and chrF++ charts are all shown below, with separate axes for each metric. COMET uses segment means; BLEU and chrF++ use corpus scores on shared lexical IDs and a 0 to 100 scale. Distribution plots show per-segment scores; sentence BLEU uses effective order. Missing scores remain unavailable. Rankings and shared sets use the full group, including hidden entries.</p>
 <fieldset id="model-controls"><legend>Visible models</legend>{controls}</fieldset><fieldset id="prompt-controls" hidden><legend>Visible prompt definitions</legend><div id="prompt-choices"></div></fieldset><div class="legend" id="legend"></div></div>
 <details class="notice" {'open' if notices else ''}><summary>Workflow notes ({len(report['notices'])})</summary><ul>{notices or '<li>No workflow warnings.</li>'}</ul></details>
 <div class="charts">{chart_cards}</div><div class="toolbar"><input id="table-search" type="search" placeholder="Search tables by model, ID, category or status" aria-label="Search tables"><button id="print-report" type="button">Print / Save PDF</button></div>
@@ -141,6 +163,11 @@ SCRIPT = r"""
   const promptLabel = row => `${row.instruction_variant} [${row.instruction_sha256.slice(0,8)}]`;
   const currentGroup = () => groups().find(group => group.id === document.getElementById('group-choice').value);
   const valid = value => typeof value === 'number' && Number.isFinite(value);
+  const metrics = [
+    {label:'COMET',aggregate:'Mean COMET',suffix:'',field:'common_set_mean_comet',segment:'comet_score',ids:'common_scored_ids'},
+    {label:'BLEU',aggregate:'Corpus BLEU',suffix:'-bleu',field:'common_corpus_bleu',segment:'bleu_score',ids:'common_sacrebleu_ids'},
+    {label:'chrF++',aggregate:'Corpus chrF++',suffix:'-chrfpp',field:'common_corpus_chrfpp',segment:'chrfpp_score',ids:'common_sacrebleu_ids'}
+  ];
   const fmt = value => valid(value) ? value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '') : 'Unavailable';
   const ns = 'http://www.w3.org/2000/svg';
   function node(tag, attributes = {}, text = null) {
@@ -183,10 +210,10 @@ SCRIPT = r"""
     });
     if (!entries.length) label(svg,30,55,'No visible entries.');
   }
-  function distribution(entries, group) {
-    const common=new Set(group.common_scored_ids), height=Math.max(150,entries.length*48+80);
-    const svg=chart('distribution-chart',height,'Score distribution on shared IDs');
-    const lists=entries.map(row => row.segments.filter(segment=>common.has(segment.id)&&valid(segment.comet_score)).map(segment=>segment.comet_score).sort((a,b)=>a-b));
+  function distribution(entries, group, selected) {
+    const common=new Set(group[selected.ids]), height=Math.max(150,entries.length*48+80);
+    const svg=chart('distribution-chart'+selected.suffix,height,`${selected.label} ${selected.suffix ? 'sentence' : 'segment'} score distribution on shared IDs`);
+    const lists=entries.map(row => row.segments.filter(segment=>common.has(segment.id)&&valid(segment[selected.segment])).map(segment=>segment[selected.segment]).sort((a,b)=>a-b));
     const all=lists.flat(), x=axes(svg,Math.min(0,...all),Math.max(1,...all),15,height-50);
     const quantile=(values,p)=>{const index=(values.length-1)*p,lo=Math.floor(index); return values[lo]+(values[Math.ceil(index)]-values[lo])*(index-lo);};
     entries.forEach((row,index)=>{
@@ -200,19 +227,20 @@ SCRIPT = r"""
       svg.append(tooltip(groupNode,`${rowLabel(row)}: min ${fmt(minimum)}, Q1 ${fmt(q1)}, median ${fmt(middle)}, Q3 ${fmt(q3)}, max ${fmt(maximum)}; n=${values.length}`));
     });
   }
-  function scatter(entries) {
-    const svg=chart('scatter-chart',390,'Shared-ID COMET versus average request seconds');
-    const points=entries.filter(row=>valid(row.statistics.avg_prompt_time_seconds)&&valid(row.statistics.common_set_mean_comet));
+  function scatter(entries, selected) {
+    const field=selected.field;
+    const svg=chart('scatter-chart'+selected.suffix,390,`Shared-ID ${selected.aggregate} versus average request seconds`);
+    const points=entries.filter(row=>valid(row.statistics.avg_prompt_time_seconds)&&valid(row.statistics[field]));
     const maximum=Math.max(1,...points.map(row=>row.statistics.avg_prompt_time_seconds))*1.12;
     const x=axes(svg,0,maximum,20,325,95,940);
-    const low=Math.min(0,...points.map(row=>row.statistics.common_set_mean_comet));
-    const high=Math.max(1,...points.map(row=>row.statistics.common_set_mean_comet));
+    const low=Math.min(0,...points.map(row=>row.statistics[field]));
+    const high=Math.max(1,...points.map(row=>row.statistics[field]));
     const y=value=>325-(value-low)/(high-low)*290;
     for(let i=0;i<=4;i++){const value=low+(high-low)*i/4;label(svg,80,y(value)+5,fmt(value),'end',15);}
-    label(svg,500,385,'Average request time (seconds)','middle');label(svg,95,15,'COMET');
+    label(svg,500,385,'Average request time (seconds)','middle');label(svg,95,15,selected.label);
     points.forEach(row=>{
-      const px=x(row.statistics.avg_prompt_time_seconds),py=y(row.statistics.common_set_mean_comet);
-      svg.append(tooltip(node('circle',{cx:px,cy:py,r:8,fill:color(row)}),`${rowLabel(row)}: ${fmt(row.statistics.avg_prompt_time_seconds)} s; COMET ${fmt(row.statistics.common_set_mean_comet)}`));
+      const px=x(row.statistics.avg_prompt_time_seconds),py=y(row.statistics[field]);
+      svg.append(tooltip(node('circle',{cx:px,cy:py,r:8,fill:color(row)}),`${rowLabel(row)}: ${fmt(row.statistics.avg_prompt_time_seconds)} s; ${selected.label} ${fmt(row.statistics[field])}`));
     });
     if(!points.length)label(svg,180,180,'No entries with both timing and shared-ID scores.');
   }
@@ -223,9 +251,12 @@ SCRIPT = r"""
     const identity=prompts ? `${group.model} · ${group.prompt_count} different prompt definitions` : group.instruction;
     const peers=prompts ? `${group.scored_prompts} scored prompt definitions` : `${group.scored_models} scored models`;
     document.getElementById('group-details').textContent=`${identity} · ${group.comet_model} · max tokens ${group.max_tokens} · temperature ${group.temperature} · seed ${group.seed} · ${group.common_scored_ids.length} shared scored IDs across ${peers}. Shared sets and ranks use the full group.`;
-    barChart('quality-chart',entries,'common_set_mean_comet','Mean COMET on shared scored IDs');
+    document.getElementById('group-details').textContent+=` ${group.common_sacrebleu_ids.length} shared lexical IDs. All three quality metrics are displayed.`;
+    for (const selected of metrics) {
+      barChart('quality-chart'+selected.suffix,entries,selected.field,`${selected.aggregate} on shared scored IDs`);
+      distribution(entries,group,selected);scatter(entries,selected);
+    }
     barChart('time-chart',entries,'avg_prompt_time_seconds','Average translation request seconds');
-    distribution(entries,group);scatter(entries);
     const visibleIds=new Set(entries.map(row=>row.id));
     const query=document.getElementById('table-search').value.toLocaleLowerCase();
     for(const section of document.querySelectorAll('[data-view]')) {

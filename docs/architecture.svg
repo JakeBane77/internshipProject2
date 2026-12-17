@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1150" viewBox="0 0 1200 1150" role="img" aria-labelledby="title description">
+  <title id="title">English to Lithuanian translation benchmark architecture</title>
+  <desc id="description">A Python benchmark reads a dataset and prompt presets, runs translation through local LM Studio, scores saved translations with COMET then SacreBLEU, and generates reports. Separate recovery commands reuse saved translations. The comparator combines saved workflows into model and prompt reports.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#526780"/></marker>
+    <style>
+      text{font-family:Segoe UI,Arial,sans-serif;fill:#17243a}
+      .title{font-size:30px;font-weight:700}.subtitle{font-size:16px;fill:#526780}
+      .heading{font-size:19px;font-weight:650}.body{font-size:15px}.small{font-size:13px;fill:#526780}
+      .box{stroke-width:1.5;rx:12}.input{fill:#fff;stroke:#a8b7c8}.python{fill:#eaf1ff;stroke:#7699df}
+      .service{fill:#e5f6ef;stroke:#5a9e85}.score{fill:#fff4d9;stroke:#c3a254}.report{fill:#f1ebfc;stroke:#a28ac5}
+      .arrow{fill:none;stroke:#526780;stroke-width:2;marker-end:url(#arrow)}.dashed{stroke-dasharray:6 5}
+    </style>
+  </defs>
+  <rect width="1200" height="1150" fill="#f5f7fb"/>
+  <text x="50" y="56" class="title">Translation benchmark architecture</text>
+  <text x="50" y="87" class="subtitle">One workflow per translation model. Multiple instruction runs use the same input snapshot.</text>
+  <rect x="30" y="258" width="690" height="699" rx="18" fill="#fff" stroke="#d5deeb"/>
+
+  <rect x="50" y="125" width="305" height="92" class="box input"/>
+  <text x="70" y="154" class="heading">Dataset CSV</text>
+  <text x="70" y="180" class="body">ID, category, English source</text>
+  <text x="70" y="201" class="body">and Lithuanian reference</text>
+  <rect x="395" y="125" width="305" height="92" class="box input"/>
+  <text x="415" y="154" class="heading">prompts.py + CLI settings</text>
+  <text x="415" y="180" class="body">Instruction presets, model selection,</text>
+  <text x="415" y="201" class="body">generation and evaluation options</text>
+  <path d="M 202 217 V 240 H 375 V 280" class="arrow"/>
+  <path d="M 547 217 V 240 H 375" fill="none" stroke="#526780" stroke-width="2"/>
+
+  <text x="50" y="275" class="small">PROJECT PYTHON ENVIRONMENT (.venv)</text>
+  <rect x="50" y="290" width="650" height="90" class="box python"/>
+  <text x="70" y="320" class="heading">1. run_benchmark.py — orchestrate</text>
+  <text x="70" y="346" class="body">Validate input, snapshot data and prompts, record settings.</text>
+  <text x="70" y="367" class="body">Run every selected instruction sequentially; checkpoint progress.</text>
+  <path d="M 375 380 V 414" class="arrow"/>
+
+  <rect x="50" y="420" width="650" height="95" class="box python"/>
+  <text x="70" y="450" class="heading">2. translate.py — child process per instruction</text>
+  <text x="70" y="476" class="body">One request per source. Save predictions, timing and errors.</text>
+  <text x="70" y="498" class="body">TildeOpen uses the builder in translate_tildeopen.py.</text>
+  <rect x="800" y="420" width="350" height="95" class="box service"/>
+  <text x="820" y="450" class="heading">LM Studio local server</text>
+  <text x="820" y="476" class="body">127.0.0.1:1234</text>
+  <text x="820" y="498" class="body">Translation model; GPU settings here</text>
+  <path d="M 700 445 H 794" class="arrow"/>
+  <text x="717" y="436" class="small">HTTP</text>
+  <path d="M 800 483 H 706" class="arrow"/>
+  <text x="717" y="506" class="small">response</text>
+  <path d="M 202 515 V 554" class="arrow"/>
+
+  <rect x="50" y="560" width="305" height="112" class="box score"/>
+  <text x="70" y="589" class="heading">3. COMET stage</text>
+  <text x="70" y="615" class="body">score_workflow.py calls</text>
+  <text x="70" y="636" class="body">score_translations.py child process</text>
+  <text x="70" y="657" class="small">Local checkpoint; CPU or optional CUDA</text>
+  <rect x="395" y="560" width="305" height="112" class="box score"/>
+  <text x="415" y="589" class="heading">4. SacreBLEU stage</text>
+  <text x="415" y="615" class="body">score_sacrebleu.py</text>
+  <text x="415" y="636" class="body">BLEU and chrF++ scores</text>
+  <text x="415" y="657" class="small">In the parent process; CPU, no weights</text>
+  <path d="M 355 610 H 389" class="arrow"/>
+  <path d="M 202 672 V 693 H 375 V 708" class="arrow"/>
+  <path d="M 547 672 V 693 H 375" fill="none" stroke="#526780" stroke-width="2"/>
+
+  <rect x="50" y="715" width="650" height="88" class="box python"/>
+  <text x="70" y="745" class="heading">5. src/benchmark_runtime.py — statistics</text>
+  <text x="70" y="772" class="body">Join by ID: quality, coverage, request times and preservation.</text>
+  <text x="70" y="792" class="small">Unavailable scores stay missing; corpus scores are not sentence averages.</text>
+  <path d="M 375 803 V 837" class="arrow"/>
+
+  <rect x="50" y="843" width="650" height="94" class="box report"/>
+  <text x="70" y="873" class="heading">6. Benchmark reports</text>
+  <text x="70" y="899" class="body">src/benchmark_reports.py → JSON, CSV and Markdown</text>
+  <text x="70" y="921" class="body">export_html.py → HTML, benchmark charts and copied assets</text>
+
+  <rect x="800" y="560" width="350" height="177" class="box input"/>
+  <text x="820" y="590" class="heading">Saved workflow</text>
+  <text x="820" y="616" class="body">results/tester_&lt;timestamp&gt;/</text>
+  <text x="820" y="641" class="body">Input snapshot + translation CSVs</text>
+  <text x="820" y="663" class="body">COMET + SacreBLEU score artifacts</text>
+  <text x="820" y="685" class="body">report.json: settings and progress</text>
+  <text x="820" y="707" class="body">Reports, logs and recovery backups</text>
+  <text x="820" y="727" class="small">Earlier scoring and HTML outputs are retained.</text>
+  <path d="M 700 610 H 794" class="arrow dashed"/>
+  <text x="714" y="599" class="small">save files</text>
+  <path d="M 700 759 H 755 V 713 H 794" class="arrow dashed"/>
+
+  <rect x="800" y="790" width="350" height="147" class="box input"/>
+  <text x="820" y="819" class="heading">Recovery without translation</text>
+  <text x="820" y="846" class="body">score_workflow.py CLI:</text>
+  <text x="820" y="868" class="body">COMET → SacreBLEU → reports</text>
+  <text x="820" y="895" class="body">score_sacrebleu.py CLI:</text>
+  <text x="820" y="917" class="body">SacreBLEU → reports</text>
+  <path d="M 975 790 V 743" class="arrow dashed"/>
+
+  <path d="M 375 937 V 987" class="arrow"/>
+  <path d="M 1150 649 H 1170 V 967 H 975 V 987" class="arrow"/>
+  <rect x="50" y="995" width="1100" height="107" class="box report"/>
+  <text x="70" y="1026" class="heading">7. compare_models.py — compare saved workflows</text>
+  <text x="70" y="1052" class="body">Model comparisons: same prompt. Prompt comparisons: same model. Match datasets and recorded settings.</text>
+  <text x="70" y="1075" class="body">src/comparison_report.py → crossCompare/ HTML + CSV/JSON + assets. All three metrics shown together.</text>
+  <text x="50" y="1132" class="small">Solid arrows: execution / data flow. Dashed arrows: saved artifacts and recovery. No translation or COMET inference is rerun for comparison.</text>
+</svg>

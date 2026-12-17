@@ -97,6 +97,15 @@ def collect_statistics(run, inputs, folder):
     translation_path = folder / run["translation_csv"]
     translated = aligned_results(translation_path, inputs) if translation_path.exists() else {}
     scored = aligned_results(folder / run["scored_csv"], inputs) if run.get("scored_csv") else {}
+    lexical, lexical_summary = {}, {}
+    if run.get("sacrebleu_summary"):
+        from score_sacrebleu import read_output
+        from score_workflow import workflow_path
+        rows, lexical_summary = read_output(workflow_path(folder, run["sacrebleu_summary"]), translation_path)
+        output = workflow_path(folder, run["sacrebleu_summary"]).parent / lexical_summary["scored_file"]
+        if output != workflow_path(folder, run["sacrebleu_csv"]):
+            raise ValueError("SacreBLEU CSV/summary mismatch")
+        lexical = aligned_results(output, inputs)
     segments, times, successful_times, scores = [], [], [], []
     categories = defaultdict(list)
     for original in inputs:
@@ -130,6 +139,10 @@ def collect_statistics(run, inputs, folder):
             "elapsed_seconds": elapsed, "successful": successful, "translation_error": error,
             "comet_score": score,
             "comet_error": score_row.get("comet_error", "") if score_row else "Not scored",
+            "prediction": prediction, "reference": original["reference"],
+            "bleu_score": finite_number(lexical.get(identifier, {}).get("bleu_score")),
+            "chrfpp_score": finite_number(lexical.get(identifier, {}).get("chrfpp_score")),
+            "sacrebleu_error": lexical.get(identifier, {}).get("sacrebleu_error", "Not scored"),
             "placeholder_match": (successful and Counter(PLACEHOLDER.findall(prediction)) == source_placeholders) if source_placeholders else None,
             "html_match": (successful and html_tag_sequence(prediction) == source_tags) if source_tags else None,
         }
@@ -171,6 +184,16 @@ def collect_statistics(run, inputs, folder):
             **comet_minimum(items),
         } for category, items in sorted(categories.items())
     }
+    lexical_count = sum(item["chrfpp_score"] is not None for item in segments)
+    statistics.update(sacrebleu_scored_segments=lexical_count, sacrebleu_coverage=lexical_count / len(inputs),
+                      corpus_bleu=lexical_summary.get("corpus_bleu"), corpus_chrfpp=lexical_summary.get("corpus_chrfpp"))
+    for category, values in statistics["by_category"].items():
+        category_scores = {"corpus_bleu": None, "corpus_chrfpp": None}
+        if lexical_summary:
+            from score_sacrebleu import corpus_scores
+            category_scores = corpus_scores(item for item in categories[category] if item["chrfpp_score"] is not None)
+        values.update(sacrebleu_scored_segments=sum(item["chrfpp_score"] is not None for item in categories[category]), **category_scores)
+    run["sacrebleu_configuration"] = lexical_summary.get("configuration")
     run["statistics"], run["segments"] = statistics, segments
 
 

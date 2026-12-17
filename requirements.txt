@@ -2,6 +2,7 @@
 
 # Local reference-based translation evaluation.
 unbabel-comet==2.2.7
+sacrebleu>=2.6,<3
 # COMET/torchmetrics still import pkg_resources, removed by newer setuptools.
 setuptools>=70,<81
 

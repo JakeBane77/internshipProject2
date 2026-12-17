@@ -16,6 +16,7 @@ from src.benchmark_runtime import (
     finite_number, percentile, read_csv, run_command,
 )
 import score_workflow as workflow_scorer
+import score_sacrebleu as lexical_scorer
 
 
 ROOT = Path(__file__).resolve().parent
@@ -115,7 +116,7 @@ def main(argv=None):
     return_code = 1
     try:
         print("Checking local evaluation/report dependencies before translation tests...", flush=True)
-        dependency_check = "from comet import download_model, load_from_checkpoint; "
+        dependency_check = "from comet import download_model, load_from_checkpoint; from sacrebleu.metrics import BLEU, CHRF; "
         if not args.no_html:
             dependency_check += "from markdown_it import MarkdownIt; "
         dependency_check += "print('Evaluation/report imports OK')"
@@ -146,9 +147,14 @@ def main(argv=None):
             save_checkpoint(report, folder)
         if hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest() != prompt_hash:
             raise RuntimeError("prompts.py changed during testing; prompt comparisons are inconclusive.")
-        if workflow_scorer.score_workflow(report, folder, offline=args.offline, command_runner=run_command) == 130:
-            raise KeyboardInterrupt
-        if all(run["status"] == "completed" for run in report["runs"]) and not report.get("error"):
+        try:
+            if workflow_scorer.score_workflow(report, folder, offline=args.offline, command_runner=run_command) == 130:
+                raise KeyboardInterrupt
+        except Exception as error:
+            report["error"] = f"COMET scoring failed: {error}"
+            print(report["error"], file=sys.stderr, flush=True)
+        lexical_code = lexical_scorer.score_workflow(report, folder)
+        if all(run["status"] == "completed" for run in report["runs"]) and not report.get("error") and lexical_code == 0:
             report["status"] = "completed"
         elif any(run.get("statistics", {}).get("successful_segments", 0) for run in report["runs"]):
             report["status"] = "partial"

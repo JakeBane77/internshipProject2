@@ -3,6 +3,7 @@
 import argparse
 import html
 import json
+import math
 import re
 import shutil
 import sys
@@ -231,6 +232,30 @@ def render_markdown(source_text, copier, column_explanations=None):
     return parser.renderer.render(tokens, parser.options, {}), title, sections
 
 
+def benchmark_charts(metadata):
+    """Render portable corpus-score charts when benchmark metadata is available."""
+    if not isinstance(metadata, dict):
+        return ""
+    runs = metadata.get("runs", [])
+    if not any(run.get("statistics", {}).get("sacrebleu_scored_segments") for run in runs):
+        return ""
+    sections = []
+    for field, title in (("common_corpus_bleu", "Shared-ID BLEU"), ("common_corpus_chrfpp", "Shared-ID chrF++")):
+        height = 60 + len(runs) * 44
+        marks = []
+        for index, run in enumerate(runs):
+            value = run.get("statistics", {}).get(field)
+            label = html.escape(f"{run['run_number']}: {run['instruction_variant']}")
+            y = 35 + index * 44
+            marks.append(f'<text x="10" y="{y}">{label}</text>')
+            if isinstance(value, (int, float)) and math.isfinite(value) and 0 <= value <= 100.000000001:
+                marks.append(f'<rect x="350" y="{y - 18}" width="{value * 4.5:.3f}" height="25" rx="3" fill="#245bd7"><title>{label}: {value:.4f}</title></rect><text x="{360 + value * 4.5:.3f}" y="{y}">{value:.4f}</text>')
+            else:
+                marks.append(f'<text x="350" y="{y}">Unavailable</text>')
+        sections.append(f'<section><h3>{title}</h3><svg viewBox="0 0 910 {height}" role="img" aria-label="{title}" style="width:100%;font:16px Segoe UI,Arial,sans-serif"><title>{title}</title>{"".join(marks)}<text x="350" y="{height - 5}">0</text><text x="800" y="{height - 5}">100</text></svg></section>')
+    return '<section><h2>Quality charts</h2><p>Corpus scores on the same lexically scored IDs across every run, on a 0 to 100 scale. Missing scores remain unavailable. These are not averages of sentence scores.</p>' + "".join(sections) + '</section>'
+
+
 def export_report(source, output_folder=None):
     source = source.expanduser().resolve()
     if not source.is_file():
@@ -248,6 +273,7 @@ def export_report(source, output_folder=None):
     output_folder.mkdir(parents=True, exist_ok=False)
     copier = ArtifactCopier(source.parent, output_folder)
     column_explanations = {}
+    metadata = {}
     metadata_path = source.parent / "report.json"
     if metadata_path.is_file():
         try:
@@ -280,7 +306,7 @@ def export_report(source, output_folder=None):
 <aside aria-label="Report sections"><strong>Report sections</strong>{navigation or '<a href="#report-content">Overview</a>'}</aside>
 <main>
 <div class="toolbar"><input id="table-search" class="search" type="search" placeholder="Filter table rows by instruction, category or ID" aria-label="Filter report tables"><span id="row-count" aria-live="polite"></span><button id="print-report" type="button">Print / Save PDF</button></div>
-<article id="report-content">{body}</article>
+<article id="report-content">{benchmark_charts(metadata)}{body}</article>
 </main>
 </div>
 <footer class="footer">Converted from {html.escape(source.name)}. Hover over column names for definitions; click to sort. Full-precision measurements remain available in the linked CSV and JSON files.</footer>

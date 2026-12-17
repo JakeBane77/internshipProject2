@@ -1,6 +1,8 @@
 # English to Lithuanian translation
 
-Compare four open models using local LM Studio translation, reference-based COMET scoring, and reports of quality, request time, and structural preservation. Run the workflow separately for each model with the same dataset and evaluation settings.
+Compare four open models using local LM Studio translation, reference-based COMET, SacreBLEU BLEU and chrF++ scoring, and reports of quality, request time, and structural preservation. Run the workflow separately for each model with the same dataset and evaluation settings.
+
+New to the project? Start with the [architecture guide](ARCHITECTURE.md) and its [workflow diagram](docs/architecture.svg) for the execution flow, module responsibilities, saved artifacts and scoring recovery paths.
 
 ## Quick start
 
@@ -18,7 +20,7 @@ Load one language model in LM Studio and start its local server at `http://127.0
 .\.venv\Scripts\python.exe run_benchmark.py
 ```
 
-The default workflow uses the **45 rows** in `data/sample.csv` and runs five instructions sequentially: `injection_resistant`, `strict_json`, `contrastive`, `lithuanian_guard`, and `final_check`. That makes 225 independent translation requests. It scores usable translations with COMET, then creates Markdown, CSV, JSON, and a portable HTML report under a new `results/tester_<timestamp>/` folder. Open the printed `report.html` path in a browser.
+The default workflow uses the **45 rows** in `data/sample.csv` and runs five instructions sequentially: `injection_resistant`, `strict_json`, `contrastive`, `lithuanian_guard`, and `final_check`. That makes 225 independent translation requests. The stage order is **translation → COMET → SacreBLEU BLEU/chrF++ → reports**. It creates Markdown, CSV, JSON, and a portable HTML report under a new `results/tester_<timestamp>/` folder. Open the printed `report.html` path in a browser. Lexical scoring still runs if COMET fails; Ctrl+C stops the workflow, which can be resumed with the scoring commands below.
 
 The first COMET run may download checkpoint, encoder, and tokenizer files. Evaluation then runs locally in Python; translation text is not sent to a remote scoring API. The workflow reuses the selected LM Studio model; load the next model yourself before starting its comparison run.
 
@@ -149,6 +151,7 @@ Each workflow folder contains:
 input.csv                         Exact input snapshot used by every instruction
 translations/NN_<instruction>.csv Per-ID translation results
 comet/scoring_<timestamp>/        Scored CSVs and summaries for each scoring attempt
+sacrebleu/                        Per-ID BLEU/chrF++ CSVs and corpus summaries
 logs/                             Dependency, translation, and scoring logs
 report.json                       Progress checkpoint, then final detailed report
 summary.csv                       Final comparison row per instruction run
@@ -172,10 +175,13 @@ Every expected ID appears in the final JSON, including missing or failed transla
 | Lowest COMET / lowest-score IDs | Minimum valid score and every ID tied at full precision, per run and category. CSV IDs are stored as a JSON array. |
 | COMET coverage | Scored segments divided by expected segments. |
 | Common-set mean | Mean over IDs scored in every instruction run, allowing comparison when coverage differs. |
+| BLEU / chrF++ | Corpus scores from SacreBLEU, on a 0 to 100 scale; higher indicates greater reference overlap. These are not percentages of correct translations or averages of sentence scores. |
+| Lexically scored / SacreBLEU coverage | IDs with both lexical scores / fraction of all expected IDs scored. Failed, empty and unfinished translations are excluded. |
+| Shared-ID BLEU / chrF++ | Corpus scores recomputed on the same lexically scored IDs across every instruction run, independently of COMET coverage. |
 | Placeholder preservation | Exact counts of supported placeholders: `{name}`, `{{name}}`, and `:count`. |
 | HTML preservation | Exact sequence of complete tags and attributes, including quoted `>` characters. Prose is ignored; tag spelling, whitespace, and attribute changes count as differences. |
 
-Reports also include time range, successful-request time, population score standard deviation, score range, category statistics, and configuration/prompt hashes. Full field definitions come from `src/benchmark_reports.py` and appear in the report's **Column guide**, JSON metadata, and HTML header tooltips. Failed translations count as failures in applicable preservation checks. These checks do not grade prose, enforce the glossary, or establish injection resistance. Initial model loading, warm-up, and fixed instruction order can affect timing.
+Reports also include time range, successful-request time, population COMET score standard deviation, score range, category statistics, SacreBLEU signatures, and configuration/prompt hashes. Benchmark HTML includes shared-ID BLEU and chrF++ bar charts. Full field definitions come from `src/benchmark_reports.py` and appear in the report's **Column guide**, JSON metadata, and HTML header tooltips. Failed translations count as failures in applicable preservation checks. These checks do not grade prose, enforce the glossary, or establish injection resistance. Initial model loading, warm-up, and fixed instruction order can affect timing.
 
 ## Resume COMET scoring without retranslating
 
@@ -203,6 +209,34 @@ Each scoring attempt keeps its own `logs/comet_<timestamp>.log` and `comet/scori
 
 Completed outputs are retained if scoring is interrupted again; rerun the same command to continue. Recovery does not regenerate failed or missing translations, so incomplete translation coverage can still produce a partial report and nonzero exit status even when COMET finishes successfully. Ctrl+C returns exit code 130. `score_translations.py` remains the lower-level scorer for individual CSVs; `score_workflow.py` also updates the surrounding workflow reports. Regenerate cross-model comparisons afterwards to include recovered scores.
 
+COMET workflow recovery also calls the SacreBLEU stage before generating reports. Matching lexical scores are reused independently of COMET settings.
+
+## Run or resume SacreBLEU without COMET
+
+`score_sacrebleu.py` contains both the benchmark scoring function and a standalone command. Use it after a workflow has stopped if the lexical stage was skipped/interrupted, or to add BLEU and chrF++ to older workflows. It runs locally on CPU without model weights, a GPU, LM Studio, or COMET inference.
+
+```powershell
+# Score the latest saved benchmark and refresh its reports:
+.\.venv\Scripts\python.exe score_sacrebleu.py
+
+# Choose an existing workflow; report.json is also accepted:
+.\.venv\Scripts\python.exe score_sacrebleu.py --workflow results/my_workflow
+
+# Force fresh scores while retaining earlier artifacts:
+.\.venv\Scripts\python.exe score_sacrebleu.py --workflow results/my_workflow --force --html
+
+# Score translation CSVs independently, without a workflow report:
+.\.venv\Scripts\python.exe score_sacrebleu.py --input results/my_workflow/translations/01_strict_json.csv --output-dir results/lexical_scores
+```
+
+Workflow mode backs up `report.json` under `logs/report_before_sacrebleu_<timestamp>.json`, scores each instruction's saved translations, then refreshes Markdown/CSV/JSON and HTML according to the saved preference (`--html`/`--no-html` overrides it). COMET files and run statuses are preserved. Missing COMET scores still leave the overall report partial; standalone exit code 0 means the lexical stage and reporting succeeded. Partial lexical coverage returns 1; Ctrl+C returns 130. Rerun the same command to recover. `--input` mode writes only scoring artifacts; use workflow mode to refresh benchmark reports.
+
+Each scored CSV preserves input columns/order/IDs and appends `bleu_score,chrfpp_score,sacrebleu_error`. Scores in these columns are **sentence** diagnostics. Excluded rows retain blank scores and an explanation, including when every row is excluded. Missing translation rows remain represented in the workflow report's per-ID records. A `.summary.json` stores **corpus** scores, per-category/model corpus scores, counts, input/output hashes, package version, and metric signatures. Complete outputs are reused only when their input, configuration, score coverage, and artifact validation match; incomplete/corrupt results are rescored per instruction file. Earlier artifacts are retained.
+
+BLEU uses case-sensitive `13a` tokenization and exponential smoothing. Standard corpus BLEU uses fixed order; sentence BLEU uses effective order to handle short UI strings. A perfect one-word translation can therefore have sentence BLEU 100 while a corpus containing only that string has standard corpus BLEU 0. chrF++ uses character order 6, **word order 2**, beta 2, and case-sensitive matching. Corpus scores aggregate n-gram statistics directly. See the [SacreBLEU documentation](https://github.com/mjpost/sacrebleu) for signatures and metric definitions. These overlap metrics complement COMET; they do not prove semantic correctness or injection resistance.
+
+After scoring older workflows, rerun `compare_models.py` to generate comparisons containing the new metrics. Existing HTML exports remain unchanged.
+
 ## Compare results across models and prompts
 
 Generate a comparison from saved `run_benchmark.py` workflows, with two HTML views: **Models with the same prompt** and **Prompts on the same model**:
@@ -224,7 +258,7 @@ Select specific workflow folders or report files, or include historical runs:
 Explicit inputs are all retained. Repeated instruction runs and historical workflows remain separate entries; their scores are not pooled. Every execution creates a new `crossCompare/comparison_<timestamp>/` folder containing:
 
 - `report.html`: comparison-type/group selectors, model or prompt visibility filters, sortable/searchable performance tables, paired model/prompt comparisons, category statistics, prompt definitions, and column explanations.
-- Four interactive SVG graphs in either view: mean COMET on shared IDs, average request time, score distributions (min/quartiles/median/max), and quality versus speed. Colors identify models in model view and prompt definitions in prompt view. Hover over bars, boxes, or points for values.
+- Ten interactive SVG graphs in either view: separate quality, score-distribution (min/quartiles/median/max), and quality-versus-speed charts for **COMET**, **BLEU**, and **chrF++**, plus one average request-time chart. All three metrics are visible together, each with its own axes. Quality bars and scatter plots use COMET means or lexical corpus scores; distributions use per-segment scores. Model/prompt filters update every chart. Colors identify models in model view and prompt definitions in prompt view. Hover over bars, boxes, or points for values.
 - `summary.csv`: model-comparison statistics and ranks, with one row per selected instruction run.
 - `prompt_summary.csv`: prompt-comparison statistics and ranks for applicable runs. Its shared-ID means are calculated within a model, separately from model-comparison means.
 - `segments.csv` and `comparison.json`: every expected ID's score or failure, source/configuration metadata, model and prompt groups, and paired score differences. Instruction hashes distinguish different definitions even when their aliases match. Full prompt text is included in JSON and expandable HTML details.
@@ -235,6 +269,8 @@ Model-comparison groups require matching input IDs, source/reference text and ca
 Prompt-comparison groups hold the model, dataset, COMET checkpoint, and generation settings constant while comparing different instruction text. They are available whenever at least two distinct prompt definitions meet these conditions, including when only one model is selected. Identical prompt text under different aliases or repeated runs does not count as a different definition. Recorded checkpoint revisions are separated. To compare prompts from different historical workflows of the same model, select those workflows explicitly or use `--all-runs`; automatic discovery still selects only the latest workflow per model.
 
 Quality ranks use mean COMET on IDs scored by every scored entry in the selected comparison group. Entries with no scores remain visible, with unavailable quality values and no rank; they do not erase the shared set for other entries. A prompt group with no scores can still compare request times. Quality rankings require at least two scored models in model view or two different scored prompt definitions in prompt view. Partial coverage is shown explicitly. Paired comparisons use each pair's own shared IDs and report mean score differences and exact win/tie counts; identical-prompt repetitions are not paired as different prompts. These are descriptive comparisons, not significance tests. Visibility filters change the view; shared-ID sets and ranks remain those of the full group.
+
+BLEU and chrF++ have separate shared-ID corpus scores and ranks in the model/prompt tables and summary CSVs, plus category scores and per-ID diagnostics in the exported data. Their shared IDs are computed independently of COMET; lexical comparisons work even when COMET is missing. Different SacreBLEU signatures disable shared lexical rankings and paired comparisons. Each lexical pair recomputes corpus scores on that pair's shared IDs and reports A minus B; win/tie counts apply only to COMET. Old workflows without lexical artifacts show unavailable values until scored with `score_sacrebleu.py --workflow PATH`.
 
 The comparator validates input/prompt hashes and recomputes statistics from saved translation/scoring CSVs. Missing snapshots, malformed/misaligned results, or referenced artifacts outside the source workflow folder are rejected. Original experiment files are not changed. Hardware, runtime, warm-up, and model settings absent from the source reports can still affect comparisons. Generated `crossCompare/` outputs are ignored by Git.
 
@@ -305,17 +341,18 @@ The translation model remains loaded after `run_benchmark.py` finishes translati
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-If model detection fails, load exactly one language model or pass its LM Studio ID with `--model`. The workflow checks COMET and, unless disabled, Markdown renderer imports before starting translation. See `logs/dependencies.log` or the scoring attempt's `logs/comet_<timestamp>.log` for evaluation failures (`logs/comet.log` in older workflows).
+If model detection fails, load exactly one language model or pass its LM Studio ID with `--model`. The workflow checks COMET, SacreBLEU and, unless disabled, Markdown renderer imports before starting translation. See `logs/dependencies.log` or the scoring attempt's `logs/comet_<timestamp>.log` for evaluation failures (`logs/comet.log` in older workflows).
 
 ## Code and regression checks
 
 | File | Purpose |
 | --- | --- |
-| `run_benchmark.py` | Run translation instruction variants, COMET scoring, and reports. |
+| `run_benchmark.py` | Run translation instruction variants, COMET, BLEU/chrF++ scoring, and reports. |
 | `translate.py` | Translate a dataset through LM Studio. |
 | `translate_tildeopen.py` | TildeOpen request builder and direct translation command. |
 | `score_translations.py` | Score translation CSVs with the local COMET library. |
 | `score_workflow.py` | Run or resume a saved workflow's scoring and refresh reports. |
+| `score_sacrebleu.py` | Score BLEU/chrF++ locally; resume lexical workflow scoring or score standalone translation CSVs. |
 | `export_html.py` | Export an existing Markdown report as portable HTML. |
 | `compare_models.py` | Compare saved model results and generate cross-model reports. |
 | `prompts.py` | Instruction presets, source formatting, and completion examples. |
@@ -328,4 +365,4 @@ Saved workflow folders keep the `results/tester_<timestamp>/` naming format and 
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-The suite covers malformed CSVs, network recovery, complete HTML attributes, export-copy failures, preset formatting, progress checkpoints, workflow/scoring/report integration, interrupted COMET recovery and cache validation, and cross-model alignment/ranking/export. It uses deterministic model substitutes and temporary files; it requires no LM Studio server or COMET weights and does not measure real model quality.
+The suite covers malformed CSVs, network recovery, complete HTML attributes, export-copy failures, preset formatting, progress checkpoints, workflow/scoring/report integration, interrupted COMET/SacreBLEU recovery and cache validation, corpus-versus-sentence metrics, and cross-model/prompt alignment/ranking/export. It uses deterministic model substitutes, real local SacreBLEU calculations, and temporary files; it requires no LM Studio server or COMET weights and does not measure real model quality.

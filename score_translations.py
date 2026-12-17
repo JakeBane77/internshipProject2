@@ -22,7 +22,7 @@ SCORE_FIELDS = ["comet_score", "comet_model", "comet_error"]
 REQUIRED_FIELDS = {"id", "model", "source", "prediction", "reference"}
 
 
-def read_results(path, skip_invalid=False):
+def read_results(path, skip_invalid=False, *, allow_no_valid=False):
     """Validate rows before loading weights; retain excluded rows in the output."""
     fields, rows = read_csv(path, REQUIRED_FIELDS, reserved_fields=SCORE_FIELDS)
 
@@ -49,7 +49,7 @@ def read_results(path, skip_invalid=False):
             continue
         indices.append(index)
         samples.append({"src": row["source"], "mt": row["prediction"], "ref": row["reference"]})
-    if not samples:
+    if not samples and not allow_no_valid:
         raise ValueError(f"{path}: no valid translations remain after validation.")
     return fields, rows, samples, indices, excluded
 

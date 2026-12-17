@@ -91,6 +91,8 @@ class WorkflowTests(unittest.TestCase):
             report = json.loads((workflow / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(report["status"], "partial")
             self.assertEqual(report["common_scored_ids"], ["002", "003"])
+            self.assertEqual(report["common_sacrebleu_ids"], ["002", "003"])
+            self.assertEqual(report["sacrebleu_exit_code"], 1)
             first, second = report["runs"]
             self.assertEqual(first["statistics"]["min_comet_score_ids"], ["002", "003"])
             self.assertIsNone(first["segments"][0]["comet_score"])
@@ -99,12 +101,15 @@ class WorkflowTests(unittest.TestCase):
             for run in report["runs"]:
                 self.assertEqual([segment["id"] for segment in run["segments"]], ["001", "002", "003"])
                 self.assertEqual(run["statistics"]["common_set_mean_comet"], 0.5)
+                self.assertIsNotNone(run["statistics"]["corpus_chrfpp"])
+                self.assertIn("sacrebleu_csv", run)
             html_path = workflow / report["html_export"]["path"]
             self.assertTrue(html_path.is_file())
             copied = json.loads((html_path.parent / "assets" / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(copied, report)
             self.assertEqual((html_path.parent / "assets" / "report.md").read_bytes(), (workflow / "report.md").read_bytes())
             self.assertIn("P95", html_path.read_text(encoding="utf-8"))
+            self.assertIn("Shared-ID chrF++", html_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

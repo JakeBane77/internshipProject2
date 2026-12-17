@@ -37,6 +37,13 @@ STATISTIC_DEFINITIONS = {
     "placeholder_preservation_rate": ("Placeholder preservation", "Fraction of applicable source segments whose complete translation preserves every placeholder and its count. Failed translations count as failures. Unavailable when there are no applicable inputs."),
     "html_cases": ("HTML cases", "Number of source segments containing HTML tags checked by the report."),
     "html_preservation_rate": ("HTML preservation", "Fraction of applicable source segments whose complete translation preserves the exact tag/attribute sequence. Failed translations count as failures. This does not grade the translated prose."),
+    "sacrebleu_status": ("SacreBLEU status", "Status of the independent BLEU/chrF++ scoring stage; COMET status is tracked separately."),
+    "sacrebleu_scored_segments": ("Lexically scored", "IDs with both BLEU and chrF++ scores. Missing, empty, unfinished and errored translations are excluded."),
+    "sacrebleu_coverage": ("SacreBLEU coverage", "Lexically scored IDs divided by expected IDs, from 0 to 1. Compare coverage alongside quality."),
+    "corpus_bleu": ("BLEU", "Corpus SacreBLEU, 0 to 100, higher is better: case sensitive, 13a tokenization, exponential smoothing, effective order disabled. Computed from raw texts, not averaged sentence BLEU."),
+    "corpus_chrfpp": ("chrF++", "Corpus chrF++ from SacreBLEU, 0 to 100, higher is better: character order 6, word order 2, beta 2, case sensitive. Computed from corpus n-gram statistics, not averaged sentence scores."),
+    "common_corpus_bleu": ("Shared-ID BLEU", "Corpus BLEU recomputed on the same lexically scored IDs across runs. Unavailable when the intersection is empty."),
+    "common_corpus_chrfpp": ("Shared-ID chrF++", "Corpus chrF++ recomputed on the same lexically scored IDs across runs. The shared set is independent of COMET coverage."),
 }
 SUMMARY_FIELDS = list(STATISTIC_DEFINITIONS)
 COLUMN_EXPLANATIONS = {label: description for label, description in STATISTIC_DEFINITIONS.values()}
@@ -57,6 +64,15 @@ def save_checkpoint(report, folder):
     for run in runs:
         values = [s["comet_score"] for s in run.get("segments", []) if s["id"] in common]
         run.setdefault("statistics", {})["common_set_mean_comet"] = fmean(values) if values else None
+    lexical_sets = [{s["id"] for s in run.get("segments", []) if s.get("chrfpp_score") is not None} for run in runs]
+    lexical_common = set.intersection(*lexical_sets) if lexical_sets else set()
+    report["common_sacrebleu_ids"] = sorted(lexical_common)
+    for run in runs:
+        values = {"corpus_bleu": None, "corpus_chrfpp": None}
+        if lexical_common:
+            from score_sacrebleu import corpus_scores
+            values = corpus_scores(s for s in run["segments"] if s["id"] in lexical_common)
+        run["statistics"].update({"common_" + key: value for key, value in values.items()})
     (folder / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
@@ -83,8 +99,8 @@ def save_reports(report, folder):
         f"Status: **{cell(report['status'])}**", "",
         f"Model: {cell(report['model'])}", "",
         f"Input: {cell(report['input_file'])} ({report['input_segments']} segments; snapshot: [input.csv](input.csv)).", "",
-        "| Run | Instruction | Status | Success | Avg request (s) | P95 (s) | COMET mean | Lowest COMET | Lowest-score IDs | Scored | Common-set mean |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Run | Instruction | Status | Success | Avg request (s) | P95 (s) | COMET mean | Lowest COMET | Lowest-score IDs | Scored | Common-set mean | BLEU | chrF++ | Lexically scored | Shared-ID BLEU | Shared-ID chrF++ | SacreBLEU status |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for run in runs:
         stats = run.get("statistics", {})
@@ -93,7 +109,9 @@ def save_reports(report, folder):
                   stats.get("avg_prompt_time_seconds"), stats.get("p95_prompt_time_seconds"),
                   stats.get("mean_comet_score"), stats.get("min_comet_score"),
                   ", ".join(stats.get("min_comet_score_ids", [])) or None,
-                  stats.get("scored_segments", 0), stats.get("common_set_mean_comet")]
+                  stats.get("scored_segments", 0), stats.get("common_set_mean_comet"),
+                  stats.get("corpus_bleu"), stats.get("corpus_chrfpp"), stats.get("sacrebleu_scored_segments", 0),
+                  stats.get("common_corpus_bleu"), stats.get("common_corpus_chrfpp"), run.get("sacrebleu_status", "not_scored")]
         lines.append("| " + " | ".join(cell(value) for value in values) + " |")
     lines.extend(["", f"Common scored IDs across every run: **{len(common)}**.", "",
                   "Request time includes HTTP/server queueing, prompt processing and translation generation. It is not a separate prefill or first-token measurement.", "",
@@ -101,6 +119,8 @@ def save_reports(report, folder):
                   "Placeholder checks compare exact placeholder counts. HTML checks compare exact tag/attribute sequences on applicable source rows; they do not measure translation quality or prove injection resistance.", ""])
     if report.get("error"):
         lines.extend([f"Workflow error: {cell(report['error'])}", ""])
+    lines.extend([f"Shared lexical IDs across every run: **{len(report['common_sacrebleu_ids'])}**.", "",
+                  "BLEU and chrF++ are corpus scores on a 0 to 100 scale, not percentages of correct translations. Sentence BLEU uses effective order for short strings; corpus BLEU uses standard fixed order. Corpus scores are never averages of sentence scores. Failed/unfinished translations remain unscored. SacreBLEU runs locally on CPU without model downloads.", ""])
     if report.get("html_export", {}).get("status") == "failed":
         lines.extend([f"HTML export error: {cell(report['html_export']['error'])}. The Markdown, CSV and JSON reports remain available.", ""])
     for run in runs:
@@ -108,14 +128,22 @@ def save_reports(report, folder):
                       f"[Translations]({run['translation_csv']}) · [Test log]({run['test_log']})", ""])
         if run.get("scored_csv"):
             lines.extend([f"[COMET scores]({run['scored_csv']}) · [COMET summary]({run['comet_summary']})", ""])
+        if run.get("sacrebleu_csv"):
+            lines.extend([f"[BLEU and chrF++ per-ID scores]({run['sacrebleu_csv']}) · [SacreBLEU summary]({run['sacrebleu_summary']})", "",
+                          f"SacreBLEU status: {cell(run.get('sacrebleu_status'))}", ""])
+            for name, signature in (run.get("sacrebleu_configuration") or {}).items():
+                lines.extend([f"{cell(name)}: {cell(signature)}", ""])
+        if run.get("sacrebleu_error"):
+            lines.extend([f"SacreBLEU error: {cell(run['sacrebleu_error'])}", ""])
         if run.get("error"):
             lines.extend([f"Error: {cell(run['error'])}", ""])
-        lines.extend(["| Category | Success | Scored | Avg request (s) | COMET mean | Lowest COMET | Lowest-score IDs |",
-                      "| --- | --- | --- | --- | --- | --- | --- |"])
+        lines.extend(["| Category | Success | Scored | Avg request (s) | COMET mean | Lowest COMET | Lowest-score IDs | BLEU | chrF++ | Lexically scored |",
+                      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"])
         for category, stats in run.get("statistics", {}).get("by_category", {}).items():
             values = [category, f"{stats['successful_segments']}/{stats['total_segments']}", stats["scored_segments"],
                       stats["avg_prompt_time_seconds"], stats["mean_comet_score"], stats.get("min_comet_score"),
-                      ", ".join(stats.get("min_comet_score_ids", [])) or None]
+                      ", ".join(stats.get("min_comet_score_ids", [])) or None,
+                      stats.get("corpus_bleu"), stats.get("corpus_chrfpp"), stats.get("sacrebleu_scored_segments", 0)]
             lines.append("| " + " | ".join(cell(value) for value in values) + " |")
         lines.append("")
     lines.extend(["## Column guide", "",
