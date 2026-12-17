@@ -143,6 +143,10 @@ class SacreBLEUTests(unittest.TestCase):
             scorer.score_workflow(report, folder)
         result = compare_models.build_comparison([(f / "report.json", r) for f, r, _, _ in (first, second)])
         self.assertEqual(result["groups"][0]["common_sacrebleu_ids"], ["001"])
+        heatmap = result["heatmap_groups"][0]
+        self.assertEqual(heatmap["metrics"]["chrfpp"]["common_ids"], ["001"])
+        self.assertTrue(all(value == 100 for value in heatmap["metrics"]["chrfpp"]["values"].values()))
+        self.assertTrue(all(value == 0 for value in heatmap["metrics"]["bleu"]["values"].values()))
         self.assertEqual(result["groups"][0]["common_scored_ids"], [])
         for entry in result["entries"]:
             self.assertEqual(entry["statistics"]["common_corpus_chrfpp"], 100)

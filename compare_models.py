@@ -14,6 +14,7 @@ from statistics import fmean
 from urllib.parse import quote
 
 from src.comparison_report import render_comparison
+from src.comparison_heatmaps import build_heatmaps
 from translate import read_examples
 from run_benchmark import collect_statistics
 
@@ -76,7 +77,7 @@ def checkpoint_identity(summary, model):
 
 
 def compare_group(group, members, notices, *, prompts=False):
-    """Use identical paired-score arithmetic for model and prompt comparisons."""
+    """Compute shared-set ranks; paired comparisons are retained for model view."""
     metric_key = "prompt_statistics" if prompts else "statistics"
     identity_key = "instruction_sha256" if prompts else "model"
     scored = [entry for entry in members if entry["statistics"]["scored_segments"]]
@@ -103,7 +104,7 @@ def compare_group(group, members, notices, *, prompts=False):
     elif distinct >= 2:
         notices.append(f"{group['id']}: scored entries have no shared scored IDs; quality rankings are unavailable.")
     pairs = []
-    for first, second in itertools.combinations(scored, 2):
+    for first, second in itertools.combinations([] if prompts else scored, 2):
         if first[identity_key] == second[identity_key]:
             continue
         a, b = score_maps[first["id"]], score_maps[second["id"]]
@@ -121,11 +122,11 @@ def compare_group(group, members, notices, *, prompts=False):
                       "wins_a": sum(row["delta_a_minus_b"] > 0 for row in deltas),
                       "wins_b": sum(row["delta_a_minus_b"] < 0 for row in deltas),
                       "ties": sum(row["delta_a_minus_b"] == 0 for row in deltas), "segments": deltas})
-    compare_lexical(group, members, pairs, notices, metric_key=metric_key, identity_key=identity_key)
+    compare_lexical(group, members, pairs, notices, metric_key=metric_key, identity_key=identity_key, make_pairs=not prompts)
     return pairs
 
 
-def compare_lexical(group, members, pairs, notices, *, metric_key, identity_key):
+def compare_lexical(group, members, pairs, notices, *, metric_key, identity_key, make_pairs=True):
     """Independent coverage and corpus aggregation for each lexical comparison."""
     from score_sacrebleu import corpus_scores
     scored = [entry for entry in members if entry["statistics"].get("sacrebleu_scored_segments")]
@@ -147,7 +148,7 @@ def compare_lexical(group, members, pairs, notices, *, metric_key, identity_key)
         if distinct >= 2 and common:
             for entry in scored:
                 entry[metric_key][rank] = 1 + sum(other[metric_key][metric] > entry[metric_key][metric] for other in scored)
-    if not compatible:
+    if not compatible or not make_pairs:
         return
     for first, second in itertools.combinations(scored, 2):
         if first[identity_key] == second[identity_key]:
@@ -171,7 +172,7 @@ def compare_lexical(group, members, pairs, notices, *, metric_key, identity_key)
 
 
 def prompt_comparisons(entries, notices):
-    cohorts, groups, pairs = {}, [], []
+    cohorts, groups = {}, []
     for entry in entries:
         entry["prompt_group"] = None
         entry["prompt_statistics"] = {"common_scored_segments": 0, "common_set_mean_comet": None, "quality_rank": None}
@@ -194,11 +195,11 @@ def prompt_comparisons(entries, notices):
                      "entry_ids": [entry["id"] for entry in comparable], "prompt_count": len(definitions)}
             for entry in comparable:
                 entry["prompt_group"] = group["id"]
-            pairs.extend(compare_group(group, comparable, notices, prompts=True))
+            compare_group(group, comparable, notices, prompts=True)
             groups.append(group)
     if not groups:
         notices.append("No model has two different compatible prompt definitions; the prompt-comparison view is unavailable.")
-    return groups, pairs
+    return groups
 
 
 def build_comparison(reports):
@@ -280,10 +281,11 @@ def build_comparison(reports):
     for group in groups.values():
         members = [entry for entry in entries if entry["id"] in group["entry_ids"]]
         pairs.extend(compare_group(group, members, notices))
-    prompt_groups, prompt_pairs = prompt_comparisons(entries, notices)
+    prompt_groups = prompt_comparisons(entries, notices)
+    heatmap_groups = build_heatmaps(entries, notices)
     return {"created_at_utc": datetime.now(timezone.utc).isoformat(), "sources": sources,
             "groups": list(groups.values()), "entries": entries, "pairs": pairs,
-            "prompt_groups": prompt_groups, "prompt_pairs": prompt_pairs, "notices": notices}
+            "prompt_groups": prompt_groups, "heatmap_groups": heatmap_groups, "notices": notices}
 
 
 
@@ -326,6 +328,23 @@ def write_comparison(comparison, output_parent):
             row = {**entry, **entry["statistics"], **entry["prompt_statistics"], "group": entry["prompt_group"]}
             row["min_comet_score_ids"] = json.dumps(row["min_comet_score_ids"], ensure_ascii=False)
             writer.writerow(row)
+    with (folder / "heatmaps.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+        fields = ["cohort", "model", "instruction_variant", "instruction_sha256", "entry_id", "workflow", "run_number",
+                  "comet", "comet_shared_ids", "chrfpp", "chrfpp_shared_ids", "bleu", "bleu_shared_ids",
+                  "execution_time_seconds", "execution_time_shared_ids"]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        entries_by_id = {e["id"]: e for e in comparison["entries"]}
+        for group in comparison["heatmap_groups"]:
+            for entry_id in group["entry_ids"]:
+                entry = entries_by_id[entry_id]
+                values = {"cohort": group["id"], "entry_id": entry_id,
+                          **{key: entry[key] for key in ("model", "instruction_variant", "instruction_sha256", "workflow", "run_number")}}
+                for metric, data in group["metrics"].items():
+                    value = data["values"][entry_id]
+                    values[metric + "_seconds" if metric == "execution_time" else metric] = value
+                    values[metric + "_shared_ids"] = len(data["common_ids"]) if value is not None else 0
+                writer.writerow(values)
     segment_fields = ["group", "prompt_group", "entry_id", "model", "instruction_variant", "id", "category", "successful",
                       "elapsed_seconds", "comet_score", "bleu_score", "chrfpp_score", "translation_error", "comet_error", "sacrebleu_error"]
     with (folder / "segments.csv").open("w", encoding="utf-8-sig", newline="") as stream:
@@ -352,10 +371,11 @@ def main(argv=None):
     reports = select_reports(args.results_dir, args.input, args.all_runs)
     comparison = build_comparison(reports)
     destination = write_comparison(comparison, args.output_dir)
-    print(f"Compared {len(reports)} workflows, {len(comparison['entries'])} instruction runs, {len(comparison['groups'])} model groups, {len(comparison['prompt_groups'])} prompt groups.")
+    print(f"Compared {len(reports)} workflows, {len(comparison['entries'])} instruction runs, {len(comparison['groups'])} model groups, {len(comparison['prompt_groups'])} prompt groups, {len(comparison['heatmap_groups'])} heatmap cohorts.")
     print(f"HTML report: {destination}")
     print(f"Data: {destination.parent / 'summary.csv'}")
     print(f"Prompt data: {destination.parent / 'prompt_summary.csv'}")
+    print(f"Heatmap data: {destination.parent / 'heatmaps.csv'}")
     for notice in comparison["notices"]:
         print(f"Note: {notice}")
     return 0

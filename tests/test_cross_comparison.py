@@ -144,14 +144,22 @@ class CrossComparisonTests(unittest.TestCase):
         self.assertEqual(b["prompt_statistics"]["quality_rank"], 1)
         self.assertIsNone(c["prompt_statistics"]["quality_rank"])
         self.assertEqual(b["statistics"]["min_comet_score"], 0)
-        self.assertEqual(len(result["prompt_pairs"]), 1)
-        self.assertAlmostEqual(result["prompt_pairs"][0]["mean_delta"], -.1)
+        self.assertNotIn("prompt_pairs", result)
+        heatmap = result["heatmap_groups"][0]
+        self.assertEqual(heatmap["metrics"]["comet"]["common_ids"], ["002"])
+        self.assertEqual(heatmap["metrics"]["comet"]["values"][a["id"]], .5)
+        self.assertEqual(heatmap["metrics"]["comet"]["values"][b["id"]], .6)
+        self.assertIsNone(heatmap["metrics"]["comet"]["values"][c["id"]])
         destination = comparison.write_comparison(result, self.root / "crossCompare")
         with (destination.parent / "prompt_summary.csv").open(encoding="utf-8-sig", newline="") as stream:
             rows = list(csv.DictReader(stream))
         self.assertEqual([row["quality_rank"] for row in rows], ["2", "1", ""])
         self.assertEqual(len({row["instruction_sha256"] for row in rows}), 3)
         self.assertIn('value="prompts" selected', destination.read_text(encoding="utf-8"))
+        self.assertNotIn("Paired prompt comparisons", destination.read_text(encoding="utf-8"))
+        with (destination.parent / "heatmaps.csv").open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual([row["comet"] for row in rows], ["0.5", "0.6", ""])
 
     def test_repeated_identical_prompt_definitions_are_not_different_prompts(self):
         first = self.workflow("tester_a", "A", [.5, .6, .7])
@@ -159,7 +167,8 @@ class CrossComparisonTests(unittest.TestCase):
         second[1]["runs"][0]["instruction_variant"] = "different_alias_same_text"
         result = comparison.build_comparison([first, second])
         self.assertEqual(result["prompt_groups"], [])
-        self.assertEqual(result["prompt_pairs"], [])
+        self.assertNotIn("prompt_pairs", result)
+        self.assertEqual(len(result["heatmap_groups"][0]["rows"]), 2)
         self.assertTrue(all(entry["prompt_group"] is None for entry in result["entries"]))
 
     def test_prompt_comparisons_require_matching_model_data_and_settings(self):
@@ -177,7 +186,7 @@ class CrossComparisonTests(unittest.TestCase):
         result = comparison.build_comparison([first, second])
         self.assertEqual(len(result["prompt_groups"]), 1)
         self.assertEqual(result["prompt_groups"][0]["scored_prompts"], 0)
-        self.assertEqual(result["prompt_pairs"], [])
+        self.assertTrue(all(value is None for value in result["heatmap_groups"][0]["metrics"]["comet"]["values"].values()))
         for entry in result["entries"]:
             self.assertEqual(entry["statistics"]["avg_prompt_time_seconds"], 2)
             self.assertIsNone(entry["prompt_statistics"]["common_set_mean_comet"])
@@ -187,7 +196,8 @@ class CrossComparisonTests(unittest.TestCase):
         second = self.workflow("tester_b", "A", [None, .6, None], prompt="Second")
         result = comparison.build_comparison([first, second])
         self.assertEqual(result["prompt_groups"][0]["common_scored_ids"], [])
-        self.assertIsNone(result["prompt_pairs"][0]["mean_delta"])
+        self.assertEqual(result["heatmap_groups"][0]["metrics"]["comet"]["common_ids"], [])
+        self.assertTrue(all(value is None for value in result["heatmap_groups"][0]["metrics"]["comet"]["values"].values()))
         self.assertTrue(all(entry["prompt_statistics"]["quality_rank"] is None for entry in result["entries"]))
 
     def test_prompt_groups_do_not_mix_checkpoint_revisions(self):

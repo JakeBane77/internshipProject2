@@ -105,7 +105,8 @@ The names are easy to confuse: **`score_workflow.py:score_workflow()` handles th
 | [`src/benchmark_reports.py`](src/benchmark_reports.py) | Report schema, column explanations, progress JSON and final Markdown/CSV rendering. |
 | [`export_html.py`](export_html.py) | Markdown-to-HTML export, benchmark charts and portable artifact copying. |
 | [`compare_models.py`](compare_models.py) | Workflow selection, model/prompt grouping, shared-ID comparisons, ranks and comparison data exports. |
-| [`src/comparison_report.py`](src/comparison_report.py) | Comparison HTML tables and interactive SVG charts using browser JavaScript. |
+| [`src/comparison_heatmaps.py`](src/comparison_heatmaps.py) | Model × prompt heatmap cohorts, matrix-wide common inputs and metric aggregation. |
+| [`src/comparison_report.py`](src/comparison_report.py) | Comparison HTML tables, model × prompt heatmaps and interactive SVG charts using browser JavaScript. |
 | [`src/csv_io.py`](src/csv_io.py) | Shared structural CSV validation. |
 | [`src/html_preservation.py`](src/html_preservation.py) | Exact HTML tag/attribute sequence extraction for preservation checks. |
 
@@ -133,6 +134,7 @@ crossCompare/comparison_<timestamp>/
   report.html                        Model and prompt comparison views
   summary.csv                        Model comparison statistics and ranks
   prompt_summary.csv                 Prompt comparison statistics and ranks
+  heatmaps.csv                       Common-set model-by-prompt values and coverage counts
   segments.csv                       Per-ID scores, timing and errors
   comparison.json                    Full comparison data and metadata
   assets/                            Copies of selected source artifacts
@@ -151,6 +153,8 @@ Model groups hold the dataset, instruction, COMET model ID, output token limit, 
 Quality comparisons use shared scored IDs so that entries are compared on the same examples. COMET and lexical metrics have independent shared sets. BLEU and chrF++ corpus scores are recomputed from the shared texts, never averaged from sentence scores. Coverage is shown alongside quality; an unscored entry remains visible but unranked for that metric.
 
 Both comparison views show ten charts: quality, distribution and quality-versus-request-time for each of COMET, BLEU and chrF++, plus average request time. COMET and lexical scores have separate axes. Filters update the charts; shared sets and ranks continue to use the full comparison group.
+
+Four model × prompt heatmaps replace the paired prompt table. They show COMET, chrF++, BLEU and average request time across every model/prompt in a compatible cohort. Each metric uses a common ID set across the whole matrix; timing uses common successful translations with measured durations. Unscored entries remain unavailable. Cohorts separate incompatible datasets, checkpoint revisions and generation settings; lexical signatures are validated separately. Heatmaps retain the full cohort when the detailed charts/tables are filtered. Repeated runs stay on separate numbered model rows. Full-precision matrix values and counts are exported to `heatmaps.csv`.
 
 ## Local services, devices and development
 
