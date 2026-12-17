@@ -127,7 +127,7 @@ class ReportFinalizationTests(unittest.TestCase):
             folder = Path(directory)
             report = {"status": "completed", "model": "model", "input_file": "input.csv", "input_segments": 1, "runs": []}
             destination = folder / "html" / "report.html"
-            with patch("HTMLmaker.export_report", return_value=(destination, 0, [])), patch.object(tester.shutil, "copy2", side_effect=PermissionError("copy blocked")), redirect_stderr(io.StringIO()):
+            with patch("HTMLmaker.export_report", return_value=(destination, 0, [])), patch("src.workflow.shutil.copy2", side_effect=PermissionError("copy blocked")), redirect_stderr(io.StringIO()):
                 successful = tester.finalize_reports(report, folder)
             self.assertFalse(successful)
             saved = json.loads((folder / "report.json").read_text(encoding="utf-8"))

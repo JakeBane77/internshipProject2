@@ -8,3 +8,4 @@ models/
 .cache/
 results/*
 !results/.gitkeep
+crossCompare/

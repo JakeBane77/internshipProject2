@@ -148,7 +148,7 @@ Each workflow folder contains:
 ```text
 input.csv                         Exact input snapshot used by every instruction
 translations/NN_<instruction>.csv Per-ID translation results
-comet/                            Scored CSVs and COMET JSON summaries
+comet/scoring_<timestamp>/        Scored CSVs and summaries for each scoring attempt
 logs/                             Dependency, translation, and scoring logs
 report.json                       Progress checkpoint, then final detailed report
 summary.csv                       Final comparison row per instruction run
@@ -176,6 +176,63 @@ Every expected ID appears in the final JSON, including missing or failed transla
 | HTML preservation | Exact sequence of complete tags and attributes, including quoted `>` characters. Prose is ignored; tag spelling, whitespace, and attribute changes count as differences. |
 
 Reports also include time range, successful-request time, population score standard deviation, score range, category statistics, and configuration/prompt hashes. Full field definitions come from `src/reporting.py` and appear in the report's **Column guide**, JSON metadata, and HTML header tooltips. Failed translations count as failures in applicable preservation checks. These checks do not grade prose, enforce the glossary, or establish injection resistance. Initial model loading, warm-up, and fixed instruction order can affect timing.
+
+## Resume COMET scoring without retranslating
+
+`tester.py` calls `score_workflow()` from `scoreWorkflow.py` after translation. The same scoring stage can be run separately if COMET fails, is interrupted, or never starts. Use recovery after `tester.py` has stopped for that workflow folder.
+
+```powershell
+# Recover the latest tester workflow:
+.\.venv\Scripts\python.exe scoreWorkflow.py
+
+# Choose an existing workflow folder (report.json is also accepted):
+.\.venv\Scripts\python.exe scoreWorkflow.py --workflow results/my_workflow
+
+# Override saved evaluation settings:
+.\.venv\Scripts\python.exe scoreWorkflow.py --workflow results/my_workflow --device cpu --batch-size 4 --offline
+
+# Rescore all valid translation files, retaining earlier outputs:
+.\.venv\Scripts\python.exe scoreWorkflow.py --workflow results/my_workflow --force
+```
+
+Recovery reads the saved input snapshot and translation CSVs; LM Studio is not needed. It reuses complete scored files with matching translation hashes, model, device and batch settings, and scores only the remaining valid files in one COMET process. Interrupted outputs without a valid matching summary are rescored at the instruction-file level. Cached summaries are checked against every ID and CSV score. Changed predictions or settings invalidate affected cached results; different checkpoint revisions are not mixed with reused scores (`--force` rescoring can resolve a revision change).
+
+The saved COMET checkpoint, device, batch size, offline setting, and HTML preference are reused unless overridden. New workflows still default to CPU. `--model`, `--device`, `--batch-size`, `--offline`/`--no-offline`, and `--html`/`--no-html` provide explicit overrides. Prompt-module edits do not prevent scoring existing translations.
+
+Each scoring attempt keeps its own `logs/comet_<timestamp>.log` and `comet/scoring_<timestamp>/` output directory. Standalone recovery first backs up `report.json` under `logs/report_before_scoring_<timestamp>.json`. It updates the workflow's statistics, statuses, Markdown, CSV, JSON, and a new HTML export when enabled. Earlier scoring files and HTML exports are preserved. The JSON's `comet_attempts` list records reused/scored runs, settings, timing, previous errors, and ignored incomplete outputs. Original workflow wall time is retained; recovery duration is recorded separately.
+
+Completed outputs are retained if scoring is interrupted again; rerun the same command to continue. Recovery does not regenerate failed or missing translations, so incomplete translation coverage can still produce a partial report and nonzero exit status even when COMET finishes successfully. Ctrl+C returns exit code 130. `runComet.py` remains the lower-level scorer for individual CSVs; `scoreWorkflow.py` also updates the surrounding workflow reports. Regenerate cross-model comparisons afterwards to include recovered scores.
+
+## Compare results across models
+
+Generate a comparison from saved `tester.py` workflows:
+
+```powershell
+.\.venv\Scripts\python.exe compareDifferentResults.py
+```
+
+By default, the comparator discovers `results/tester_*/report.json` and selects the latest workflow per model, including partial or failed workflows. It does not silently substitute an older successful run. Translation and COMET inference are not rerun.
+
+Select specific workflow folders or report files, or include historical runs:
+
+```powershell
+.\.venv\Scripts\python.exe compareDifferentResults.py --input results/first_workflow results/second_workflow/report.json
+.\.venv\Scripts\python.exe compareDifferentResults.py --all-runs
+.\.venv\Scripts\python.exe compareDifferentResults.py --results-dir results --output-dir crossCompare
+```
+
+Explicit inputs are all retained. Repeated instruction runs and historical workflows remain separate entries; their scores are not pooled. Every execution creates a new `crossCompare/comparison_<timestamp>/` folder containing:
+
+- `report.html`: offline model/instruction filters, sortable/searchable performance tables, paired model comparisons, category statistics, and column explanations.
+- Four interactive SVG graphs: mean COMET on shared IDs, average request time, score distributions (min/quartiles/median/max), and quality versus speed. Hover over bars, boxes, or points for values.
+- `summary.csv`, `segments.csv`, and `comparison.json`: full-precision comparison statistics, every expected ID's score or failure, and source/configuration metadata.
+- `assets/`: copies of the selected source reports, input snapshots, translation/scoring CSVs, scoring summaries, and available logs. Share the entire comparison folder to retain its artifact links.
+
+Comparison groups require matching input IDs, source/reference text and categories, instruction text, COMET model ID, output token limit, temperature, and seed. Equivalent input snapshots with different CSV row ordering/BOMs are aligned by ID. Changed data, prompts, checkpoint IDs, or generation settings produce separate groups. Different recorded checkpoint revisions/paths under the same model ID are rejected rather than ranked together.
+
+Quality ranks use mean COMET on IDs scored by every scored entry in the group. Entries with no scores remain visible, with unavailable quality values and no rank; they do not erase the shared set for other models. Partial coverage is shown explicitly. Paired comparisons use each pair's own shared IDs and report mean score differences and exact win/tie counts. These are descriptive comparisons, not significance tests. Model visibility filters change the view; shared-ID sets and ranks remain those of the full group.
+
+The comparator validates input/prompt hashes and recomputes statistics from saved translation/scoring CSVs. Missing snapshots, malformed/misaligned results, or referenced artifacts outside the source workflow folder are rejected. Original experiment files are not changed. Hardware, runtime, warm-up, and model settings absent from the source reports can still affect comparisons. Generated `crossCompare/` outputs are ignored by Git.
 
 ## Standalone commands
 
@@ -244,14 +301,14 @@ The translation model remains loaded after `tester.py` finishes translation requ
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-If model detection fails, load exactly one language model or pass its LM Studio ID with `--model`. The workflow checks COMET and, unless disabled, Markdown renderer imports before starting translation. See `logs/dependencies.log` or `logs/comet.log` for evaluation failures.
+If model detection fails, load exactly one language model or pass its LM Studio ID with `--model`. The workflow checks COMET and, unless disabled, Markdown renderer imports before starting translation. See `logs/dependencies.log` or the scoring attempt's `logs/comet_<timestamp>.log` for evaluation failures (`logs/comet.log` in older workflows).
 
 ## Code and regression checks
 
-`test.py`, `testTildeOpen.py`, `runComet.py`, `tester.py`, and `HTMLmaker.py` are the CLI entry points. Shared CSV validation, HTML parsing, and report schemas/rendering live in `src/csv_io.py`, `src/preservation.py`, and `src/reporting.py`. Prompts remain in `promptInstructions.py`. Generated experiments are ignored under `results/`.
+`test.py`, `testTildeOpen.py`, `runComet.py`, `scoreWorkflow.py`, `tester.py`, `HTMLmaker.py`, and `compareDifferentResults.py` are the CLI entry points. Shared process execution, statistics and report finalization live in `src/workflow.py`; CSV validation, HTML parsing, report rendering, and comparison charts also live in `src/`. Prompts remain in `promptInstructions.py`. Generated experiments and comparisons are ignored under `results/` and `crossCompare/`.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-The suite covers malformed CSVs, network recovery, complete HTML attributes, export-copy failures, preset formatting, progress checkpoints, and workflow/scoring/report integration. It uses deterministic model substitutes and temporary files; it requires no LM Studio server or COMET weights and does not measure real model quality.
+The suite covers malformed CSVs, network recovery, complete HTML attributes, export-copy failures, preset formatting, progress checkpoints, workflow/scoring/report integration, interrupted COMET recovery and cache validation, and cross-model alignment/ranking/export. It uses deterministic model substitutes and temporary files; it requires no LM Studio server or COMET weights and does not measure real model quality.
