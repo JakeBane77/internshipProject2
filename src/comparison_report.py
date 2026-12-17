@@ -116,6 +116,15 @@ def render_comparison(report):
     controls = "".join(f'<label><input class="model-choice" type="checkbox" value="{escape(model)}" checked> {escape(model)}</label>' for model in models)
     notices = "".join(f"<li>{escape(notice)}</li>" for notice in report["notices"])
     definitions = "".join(f"<dt>{escape(label)}</dt><dd>{escape(description)}</dd>" for label, description in EXPLANATIONS.items())
+    prompt_catalog = {}
+    for entry in report["entries"]:
+        definition = prompt_catalog.setdefault(entry["instruction_sha256"], {"text": entry["instruction_text"], "aliases": []})
+        if entry["instruction_variant"] not in definition["aliases"]:
+            definition["aliases"].append(entry["instruction_variant"])
+    prompt_definitions = "".join(
+        f'<details data-prompt-sha256="{escape(digest)}"><summary>{escape(" / ".join(definition["aliases"]))} [{escape(digest[:8])}]</summary><pre>{escape(definition["text"])}</pre></details>'
+        for digest, definition in prompt_catalog.items()
+    )
     data = json.dumps(report, ensure_ascii=True, allow_nan=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     chart_cards = "".join(
         f'<section class="chart-card"><h2>{title}</h2><div id="{kind}-chart{suffix}" class="chart"></div></section>'
@@ -157,7 +166,7 @@ dt{{font-weight:600}}dd{{margin-bottom:10px}}.notice{{border-left:4px solid #d99
 <fieldset id="model-controls"><legend>Visible models</legend>{controls}</fieldset><fieldset id="prompt-controls" hidden><legend>Visible prompt definitions</legend><div id="prompt-choices"></div></fieldset><div class="legend" id="legend"></div></div>
 <details class="notice" {'open' if notices else ''}><summary>Workflow notes ({len(report['notices'])})</summary><ul>{notices or '<li>No workflow warnings.</li>'}</ul></details>
 <div class="charts">{chart_cards}</div><div class="toolbar"><input id="table-search" type="search" placeholder="Search tables by model, ID, category or status" aria-label="Search tables"><button id="print-report" type="button">Print / Save PDF</button></div>
-<article>{tables}<details><summary>Prompt definitions in this view</summary><div id="prompt-definitions"></div></details>
+<article>{tables}<details><summary>All prompt definitions ({len(prompt_catalog)})</summary><p>Every unique instruction from the selected workflows is listed here, across all comparison groups. Chart, model, prompt and classification filters do not hide definitions. Identical instruction text is listed once with its aliases; different text versions have different hashes.</p><div id="prompt-definitions">{prompt_definitions}</div></details>
 <details><summary>Column guide</summary><dl>{definitions}</dl></details></article>
 <footer>Source reports, snapshots, translations, scores and logs are copied under assets/. Scores are not accuracy percentages. No translation or COMET inference was run to create this comparison.</footer></main>
 <script id="comparison-data" type="application/json">{data}</script><script>{SCRIPT}</script></body></html>'''
@@ -324,12 +333,10 @@ SCRIPT = r"""
       for(const row of section.querySelectorAll('tbody tr')) row.hidden=row.dataset.group!==group.id||!JSON.parse(row.dataset.entries).every(id=>visibleIds.has(id))||!row.textContent.toLocaleLowerCase().includes(query);
     }
     const legend=document.getElementById('legend');legend.replaceChildren();
-    const definitions=document.getElementById('prompt-definitions');definitions.replaceChildren();
-    const legendKeys=new Set(),definitionKeys=new Set();
+    const legendKeys=new Set();
     for(const row of entries){
       const key=prompts ? row.instruction_sha256 : row.model;
       if(!legendKeys.has(key)){const span=document.createElement('span'),dot=document.createElement('i');dot.style.background=color(row);span.append(dot,document.createTextNode(prompts ? promptLabel(row) : row.model));legend.append(span);legendKeys.add(key);}
-      if(!definitionKeys.has(row.instruction_sha256)){const detail=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('pre');summary.textContent=promptLabel(row);text.textContent=row.instruction_text;detail.append(summary,text);definitions.append(detail);definitionKeys.add(row.instruction_sha256);}
     }
   }
   function configureGroup() {

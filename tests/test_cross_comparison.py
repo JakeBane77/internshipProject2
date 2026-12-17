@@ -5,9 +5,34 @@ import hashlib
 import json
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 
 import compare_models as comparison
+
+
+class PromptCatalogParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.active = False
+        self.hashes, self.text, self.tags = [], [], []
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "div" and attributes.get("id") == "prompt-definitions":
+            self.active = True
+        if self.active:
+            self.tags.append(tag)
+            if tag == "details":
+                self.hashes.append(attributes["data-prompt-sha256"])
+
+    def handle_endtag(self, tag):
+        if self.active and tag == "div":
+            self.active = False
+
+    def handle_data(self, data):
+        if self.active:
+            self.text.append(data)
 
 
 class CrossComparisonTests(unittest.TestCase):
@@ -226,6 +251,30 @@ class CrossComparisonTests(unittest.TestCase):
         self.assertEqual(metadata["entries"][0]["model"], model)
         with (destination.parent / "segments.csv").open(encoding="utf-8-sig", newline="") as stream:
             self.assertEqual([row["id"] for row in csv.DictReader(stream)], ["001", "002", "003"])
+
+    def test_prompt_catalog_contains_definitions_from_every_model_comparison_group(self):
+        first = self.workflow("tester_a", "A", [.5, .6, .7], prompt="First translation instruction")
+        second = self.workflow("tester_b", "B", [.5, .6, .7], prompt="Second <script>alert('example')</script> instruction")
+        result = comparison.build_comparison([first, second])
+        self.assertEqual(len(result["groups"]), 2)
+        destination = comparison.write_comparison(result, self.root / "crossCompare")
+        catalog = PromptCatalogParser()
+        catalog.feed(destination.read_text(encoding="utf-8"))
+        self.assertEqual(set(catalog.hashes), {entry["instruction_sha256"] for entry in result["entries"]})
+        self.assertEqual(len(catalog.hashes), 2)
+        self.assertNotIn("script", catalog.tags)
+        self.assertIn(second[1]["runs"][0]["instruction_text"], "".join(catalog.text))
+
+    def test_prompt_catalog_lists_identical_text_once_with_all_aliases(self):
+        first = self.workflow("tester_a", "A", [.5, .6, .7])
+        second = self.workflow("tester_b", "B", [.5, .6, .7])
+        second[1]["runs"][0]["instruction_variant"] = "alternative_alias"
+        result = comparison.build_comparison([first, second])
+        destination = comparison.write_comparison(result, self.root / "crossCompare")
+        catalog = PromptCatalogParser()
+        catalog.feed(destination.read_text(encoding="utf-8"))
+        self.assertEqual(len(catalog.hashes), 1)
+        self.assertIn("basic / alternative_alias", "".join(catalog.text))
 
 
 if __name__ == "__main__":
