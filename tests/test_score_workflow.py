@@ -11,9 +11,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import runComet
-import scoreWorkflow
-import test as translation
+import score_translations
+import score_workflow
+import translate as translation
 
 
 class ScoreWorkflowTests(unittest.TestCase):
@@ -39,7 +39,7 @@ class ScoreWorkflowTests(unittest.TestCase):
         report = {"model": "model", "status": "interrupted", "error": "Previous workflow interruption",
                   "runs": runs, "input_file": str(self.folder / "input.csv"), "input_segments": 2,
                   "input_sha256": hashlib.sha256((self.folder / "input.csv").read_bytes()).hexdigest(),
-                  "comet_model": runComet.DEFAULT_MODEL, "comet_device_requested": "cpu", "comet_batch_size": 2,
+                  "comet_model": score_translations.DEFAULT_MODEL, "comet_device_requested": "cpu", "comet_batch_size": 2,
                   "comet_offline": True, "html_enabled": False, "workflow_wall_seconds": 10}
         self.path = self.folder / "report.json"
         self.path.write_text(json.dumps(report), encoding="utf-8")
@@ -56,19 +56,19 @@ class ScoreWorkflowTests(unittest.TestCase):
 
     def worker(self, command, log_path):
         self.commands.append(command)
-        self.assertEqual(Path(command[2]).name, "runComet.py")
+        self.assertEqual(Path(command[2]).name, "score_translations.py")
         log_path.write_text("Fake COMET worker\n", encoding="utf-8")
         device = command[command.index("--device") + 1]
         device = "cpu" if device == "auto" else device
         class FakeEvaluator:
             def predict(self, samples, **kwargs):
                 return SimpleNamespace(scores=[.5 + index * .1 for index in range(len(samples))], system_score=.55)
-        with patch.object(runComet, "load_evaluator", return_value=(FakeEvaluator(), device, "fake.ckpt")):
-            return runComet.main(command[3:]), .25
+        with patch.object(score_translations, "load_evaluator", return_value=(FakeEvaluator(), device, "fake.ckpt")):
+            return score_translations.main(command[3:]), .25
 
     def resume(self, worker=None, **options):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), patch.object(translation, "request_json", side_effect=AssertionError("Translation must not run")):
-            return scoreWorkflow.resume_workflow(self.folder, command_runner=worker or self.worker, **options)
+            return score_workflow.resume_workflow(self.folder, command_runner=worker or self.worker, **options)
 
     def test_missed_scoring_is_recovered_and_reports_are_refreshed(self):
         original = self.path.read_bytes()
@@ -104,8 +104,8 @@ class ScoreWorkflowTests(unittest.TestCase):
                     if self.calls == 2:
                         raise KeyboardInterrupt
                     return SimpleNamespace(scores=[.5, .6], system_score=.55)
-            with patch.object(runComet, "load_evaluator", return_value=(InterruptedEvaluator(), "cpu", "fake.ckpt")):
-                return runComet.main(command[3:]), .25
+            with patch.object(score_translations, "load_evaluator", return_value=(InterruptedEvaluator(), "cpu", "fake.ckpt")):
+                return score_translations.main(command[3:]), .25
         self.assertEqual(self.resume(interrupted_worker), 130)
         interrupted = self.report()
         self.assertEqual(interrupted["status"], "interrupted")

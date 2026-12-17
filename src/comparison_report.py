@@ -3,8 +3,8 @@
 import html
 import json
 
-from HTMLmaker import STYLE
-from src.reporting import COLUMN_EXPLANATIONS
+from export_html import STYLE
+from src.benchmark_reports import COLUMN_EXPLANATIONS
 
 
 EXPLANATIONS = {

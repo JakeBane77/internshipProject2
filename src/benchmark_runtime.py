@@ -13,8 +13,8 @@ from statistics import fmean, median, pstdev
 from time import perf_counter
 
 from src.csv_io import read_csv as read_validated_csv
-from src.preservation import html_tag_sequence
-from src.reporting import save_reports
+from src.html_preservation import html_tag_sequence
+from src.benchmark_reports import save_reports
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDER = re.compile(r"\{\{[^{}]+\}\}|\{[A-Za-z_]\w*\}|(?<!\w):[A-Za-z_]\w*")
@@ -189,7 +189,7 @@ def finalize_reports(report, folder, create_html=True, started=None):
 
     if create_html:
         try:
-            from HTMLmaker import export_report
+            from export_html import export_report
 
             destination, copied, unavailable = export_report(folder / "report.md")
             report["html_export"] = {

@@ -11,10 +11,10 @@ from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import patch
 
-import runComet
-import test as translation
-import tester
-from src.preservation import html_tag_sequence
+import score_translations
+import translate as translation
+import run_benchmark
+from src.html_preservation import html_tag_sequence
 
 
 class CsvValidationTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class CsvValidationTests(unittest.TestCase):
             path = Path(directory) / "input.csv"
             for label, content in invalid.items():
                 path.write_text(content, encoding="utf-8")
-                for reader in (translation.read_examples, tester.read_csv, runComet.read_results):
+                for reader in (translation.read_examples, run_benchmark.read_csv, score_translations.read_results):
                     with self.subTest(case=label, reader=reader.__module__):
                         with self.assertRaises(ValueError):
                             reader(path)
@@ -127,8 +127,8 @@ class ReportFinalizationTests(unittest.TestCase):
             folder = Path(directory)
             report = {"status": "completed", "model": "model", "input_file": "input.csv", "input_segments": 1, "runs": []}
             destination = folder / "html" / "report.html"
-            with patch("HTMLmaker.export_report", return_value=(destination, 0, [])), patch("src.workflow.shutil.copy2", side_effect=PermissionError("copy blocked")), redirect_stderr(io.StringIO()):
-                successful = tester.finalize_reports(report, folder)
+            with patch("export_html.export_report", return_value=(destination, 0, [])), patch("src.benchmark_runtime.shutil.copy2", side_effect=PermissionError("copy blocked")), redirect_stderr(io.StringIO()):
+                successful = run_benchmark.finalize_reports(report, folder)
             self.assertFalse(successful)
             saved = json.loads((folder / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["status"], "partial")

@@ -1,4 +1,4 @@
-"""Run or resume COMET scoring for a saved tester workflow without translating again."""
+"""Run or resume COMET scoring for a saved run_benchmark workflow without translating again."""
 
 import argparse
 import hashlib
@@ -10,11 +10,11 @@ from pathlib import Path
 from statistics import fmean
 from time import perf_counter
 
-import runComet as comet_runner
+import score_translations as comet_runner
 from src.csv_io import read_csv
-from src.reporting import save_checkpoint
-from src.workflow import aligned_results, collect_statistics, finalize_reports, finite_number, run_command
-from test import read_examples
+from src.benchmark_reports import save_checkpoint
+from src.benchmark_runtime import aligned_results, collect_statistics, finalize_reports, finite_number, run_command
+from translate import read_examples
 
 
 ROOT = Path(__file__).resolve().parent
@@ -30,7 +30,7 @@ def workflow_path(folder, name):
 
 def workflow_inputs(report, folder):
     if not isinstance(report, dict) or not report.get("model") or not report.get("runs"):
-        raise ValueError("Expected a tester report with a model and instruction runs.")
+        raise ValueError("Expected a run_benchmark report with a model and instruction runs.")
     snapshot = workflow_path(folder, "input.csv")
     inputs = read_examples(snapshot)
     if any(not row["reference"].strip() for row in inputs):
@@ -128,7 +128,7 @@ def attach_scores(run, inputs, folder, candidates, data, input_hash, model, devi
 
 
 def score_workflow(report, folder, *, model=None, device=None, batch_size=None, offline=None, force=False, command_runner=None):
-    """Shared COMET stage used by tester.py and the standalone recovery command."""
+    """Shared COMET stage used by run_benchmark.py and the standalone recovery command."""
     folder = Path(folder).resolve()
     inputs = workflow_inputs(report, folder)
     model = model or report.get("comet_model", comet_runner.DEFAULT_MODEL)
@@ -177,7 +177,7 @@ def score_workflow(report, folder, *, model=None, device=None, batch_size=None, 
     if pending:
         output = comet_folder / f"scoring_{timestamp}"
         log_path = log_folder / f"comet_{timestamp}.log"
-        command = [sys.executable, "-u", str(ROOT / "runComet.py"), "--input"]
+        command = [sys.executable, "-u", str(ROOT / "score_translations.py"), "--input"]
         command.extend(str(workflow_path(folder, run["translation_csv"])) for run, _, _ in pending)
         command.extend(["--output-dir", str(output), "--model", model, "--device", device,
                         "--batch-size", str(batch_size), "--skip-invalid"])
@@ -264,7 +264,7 @@ def resume_workflow(path, *, create_html=None, command_runner=None, **options):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workflow", type=Path, help="Existing tester folder or report.json; defaults to the latest workflow")
+    parser.add_argument("--workflow", type=Path, help="Existing run_benchmark folder or report.json; defaults to the latest workflow")
     parser.add_argument("--model", help="COMET checkpoint override; stored workflow setting is reused by default")
     parser.add_argument("--device", choices=("cpu", "cuda", "auto"), help="Stored device setting is reused; new workflows default to CPU")
     parser.add_argument("--batch-size", type=int, help="Stored batch size is reused by default")
@@ -280,7 +280,7 @@ def main(argv=None):
     if args.workflow is None:
         candidates = list((ROOT / "results").glob("tester_*/report.json"))
         if not candidates:
-            parser.error("No tester workflow found. Specify --workflow PATH.")
+            parser.error("No run_benchmark workflow found. Specify --workflow PATH.")
         args.workflow = max(candidates, key=lambda path: path.parent.name)
     return resume_workflow(args.workflow, model=args.model, device=args.device, batch_size=args.batch_size,
                            offline=args.offline, force=args.force, create_html=args.create_html)

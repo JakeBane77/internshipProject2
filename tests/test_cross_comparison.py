@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import compareDifferentResults as comparison
+import compare_models as comparison
 
 
 class CrossComparisonTests(unittest.TestCase):

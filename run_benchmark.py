@@ -7,15 +7,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
 
-import promptInstructions as prompts
-import runComet as comet_runner
-import test as translation_runner
-from src.reporting import save_checkpoint
-from src.workflow import (
+import prompts
+import score_translations as comet_runner
+import translate as translation_runner
+from src.benchmark_reports import save_checkpoint
+from src.benchmark_runtime import (
     aligned_results, collect_statistics, comet_minimum, finalize_reports,
     finite_number, percentile, read_csv, run_command,
 )
-import scoreWorkflow as workflow_scorer
+import score_workflow as workflow_scorer
 
 
 ROOT = Path(__file__).resolve().parent
@@ -37,7 +37,7 @@ def resolve_instruction(name):
         raise ValueError(f"Unknown instruction: {name}. Use --list-instructions.")
     variant = prompts.instruction_name(instruction)
     if variant == "custom":
-        raise ValueError(f"Register {name} in promptInstructions.INSTRUCTION_PRESETS first.")
+        raise ValueError(f"Register {name} in prompts.INSTRUCTION_PRESETS first.")
     return variant, instruction
 
 
@@ -75,7 +75,7 @@ def main(argv=None):
         parser.error("TildeOpen requires --instructions TILDEOPEN_PROMPT_TEMPLATE; chat instruction variants require a non-Tilde model")
     if args.max_tokens is None:
         if tilde:
-            from testTildeOpen import DEFAULT_MAX_TOKENS
+            from translate_tildeopen import DEFAULT_MAX_TOKENS
 
             args.max_tokens = DEFAULT_MAX_TOKENS
         else:
@@ -124,8 +124,8 @@ def main(argv=None):
             raise RuntimeError("Dependency import failed. See logs/dependencies.log; no translation tests were started.")
         for run in report["runs"]:
             if hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest() != prompt_hash:
-                raise RuntimeError("promptInstructions.py changed during the workflow. Start a new workflow to compare a consistent set of prompts.")
-            command = [sys.executable, "-u", str(ROOT / "test.py"), "--input", str(snapshot),
+                raise RuntimeError("prompts.py changed during the workflow. Start a new workflow to compare a consistent set of prompts.")
+            command = [sys.executable, "-u", str(ROOT / "translate.py"), "--input", str(snapshot),
                        "--output", str(folder / run["translation_csv"]), "--model", model,
                        "--base-url", args.base_url, "--timeout", str(args.timeout)]
             if not tilde:
@@ -145,7 +145,7 @@ def main(argv=None):
                 run["status"], run["error"] = "translation_failed", str(error)
             save_checkpoint(report, folder)
         if hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest() != prompt_hash:
-            raise RuntimeError("promptInstructions.py changed during testing; prompt comparisons are inconclusive.")
+            raise RuntimeError("prompts.py changed during testing; prompt comparisons are inconclusive.")
         if workflow_scorer.score_workflow(report, folder, offline=args.offline, command_runner=run_command) == 130:
             raise KeyboardInterrupt
         if all(run["status"] == "completed" for run in report["runs"]) and not report.get("error"):

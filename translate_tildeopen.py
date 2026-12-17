@@ -2,7 +2,7 @@
 
 import sys
 
-from promptInstructions import TILDEOPEN_PROMPT_TEMPLATE
+from prompts import TILDEOPEN_PROMPT_TEMPLATE
 
 
 DEFAULT_MAX_TOKENS = 256
@@ -24,9 +24,9 @@ def build_request(model, source, prompt_format, max_tokens):
 def main(argv=None):
     # Reuse input validation, HTTP handling and CSV writing from the main runner.
     # Importing either module does not send requests or run translations.
-    from test import main as run_tests
+    from translate import main as run_translation
 
-    return run_tests(argv, tilde_only=True)
+    return run_translation(argv, tilde_only=True)
 
 
 if __name__ == "__main__":

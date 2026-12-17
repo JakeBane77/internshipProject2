@@ -131,7 +131,7 @@ SCRIPT = r"""
 def latest_report():
     candidates = list((ROOT / "results").glob("tester_*/report.md"))
     if not candidates:
-        raise FileNotFoundError("No workflow report found. Run tester.py or specify --input PATH.")
+        raise FileNotFoundError("No workflow report found. Run run_benchmark.py or specify --input PATH.")
     return max(candidates, key=lambda path: path.stat().st_mtime_ns)
 
 
@@ -296,7 +296,7 @@ def export_report(source, output_folder=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, help="Source report.md; defaults to the latest tester report")
+    parser.add_argument("--input", type=Path, help="Source report.md; defaults to the latest run_benchmark report")
     parser.add_argument("--output-dir", type=Path, help="New folder for the HTML and copied artifacts")
     args = parser.parse_args(argv)
     source = args.input if args.input else latest_report()

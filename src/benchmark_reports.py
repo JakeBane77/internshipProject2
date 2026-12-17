@@ -22,7 +22,7 @@ STATISTIC_DEFINITIONS = {
     "min_prompt_time_seconds": ("Fastest request (s)", "Shortest recorded request duration, including any timed error response."),
     "max_prompt_time_seconds": ("Slowest request (s)", "Longest recorded request duration, including any timed error response."),
     "avg_successful_prompt_time_seconds": ("Avg successful request (s)", "Mean request duration using only complete, nonempty, error-free translations."),
-    "translation_wall_seconds": ("Translation wall time (s)", "Elapsed time for the test.py process, including startup and result writing. COMET scoring is measured separately."),
+    "translation_wall_seconds": ("Translation wall time (s)", "Elapsed time for the translate.py process, including startup and result writing. COMET scoring is measured separately."),
     "successful_segments_per_second": ("Throughput (segments/s)", "Successful translations divided by translation-process wall time. Higher means more completed translations per second."),
     "scored_segments": ("Scored", "Number of translations with a valid COMET score. Failed, incomplete or otherwise excluded rows are not counted."),
     "comet_coverage": ("COMET coverage", "Scored inputs divided by all expected inputs. Stored from 0 to 1; low coverage means the mean describes only part of the dataset."),

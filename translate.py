@@ -12,7 +12,7 @@ from time import perf_counter
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from promptInstructions import (
+from prompts import (
     COMPLETION_EXAMPLES, INSTRUCTION, INSTRUCTION_VARIANTS,
     format_source_message, instruction_name,
 )
@@ -115,15 +115,15 @@ def main(argv=None, *, tilde_only=False):
     parser.add_argument("--model", help="Model ID; defaults to the single loaded language model")
     parser.add_argument(
         "--instruction", choices=tuple(INSTRUCTION_VARIANTS),
-        help="Chat instruction variant; defaults to INSTRUCTION in promptInstructions.py",
+        help="Chat instruction variant; defaults to INSTRUCTION in prompts.py",
     )
     parser.add_argument(
         "--prompt-format", choices=("auto", "chat", "completion"), default="auto",
-        help="TildeOpen uses testTildeOpen.py completion prompts; other models default to chat",
+        help="TildeOpen uses translate_tildeopen.py completion prompts; other models default to chat",
     )
     parser.add_argument("--input", type=Path, default=ROOT / "data" / "sample.csv")
     parser.add_argument("--output", type=Path, help="New output CSV path; existing files are preserved")
-    parser.add_argument("--max-tokens", type=int, help="Output limit (default: 512; TildeOpen default defined in testTildeOpen.py)")
+    parser.add_argument("--max-tokens", type=int, help="Output limit (default: 512; TildeOpen default defined in translate_tildeopen.py)")
     parser.add_argument("--timeout", type=float, default=300, help="Timeout per HTTP request in seconds")
     args = parser.parse_args(argv)
     if (args.max_tokens is not None and args.max_tokens <= 0) or args.timeout <= 0:
@@ -132,17 +132,17 @@ def main(argv=None, *, tilde_only=False):
     base_url = args.base_url.rstrip("/")
     model = args.model or loaded_model(base_url, args.timeout)
     if tilde_only and not is_tildeopen_model(model):
-        parser.error("testTildeOpen.py requires a TildeOpen model. Use test.py for other models.")
+        parser.error("translate_tildeopen.py requires a TildeOpen model. Use translate.py for other models.")
     if is_tildeopen_model(model):
         if args.instruction is not None:
             parser.error("--instruction applies to chat models; TildeOpen uses TILDEOPEN_PROMPT_TEMPLATE.")
         if args.prompt_format == "chat":
             parser.error("TildeOpen uses its reference completion prompt; choose auto or completion.")
-        from testTildeOpen import DEFAULT_MAX_TOKENS, build_request as build_tildeopen_request
+        from translate_tildeopen import DEFAULT_MAX_TOKENS, build_request as build_tildeopen_request
 
         if args.max_tokens is None:
             args.max_tokens = DEFAULT_MAX_TOKENS
-        print("Runner: testTildeOpen.py (reference one-example prompt)", flush=True)
+        print("Runner: translate_tildeopen.py (reference one-example prompt)", flush=True)
         return run_translations(args, model, "completion", build_tildeopen_request)
     if args.max_tokens is None:
         args.max_tokens = 512

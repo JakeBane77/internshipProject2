@@ -1,4 +1,4 @@
-"""Compare saved tester workflows across models and create an offline HTML report."""
+"""Compare saved run_benchmark workflows across models and create an offline HTML report."""
 
 import argparse
 import csv
@@ -13,9 +13,9 @@ from pathlib import Path
 from statistics import fmean
 from urllib.parse import quote
 
-from src.comparison_html import render_comparison
-from test import read_examples
-from tester import collect_statistics
+from src.comparison_report import render_comparison
+from translate import read_examples
+from run_benchmark import collect_statistics
 
 
 ROOT = Path(__file__).resolve().parent
@@ -40,7 +40,7 @@ def local_artifact(folder, name):
 def read_report(path):
     report = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(report, dict) or not report.get("model") or not isinstance(report.get("runs"), list):
-        raise ValueError(f"Invalid tester report: {path}")
+        raise ValueError(f"Invalid run_benchmark report: {path}")
     return report
 
 
@@ -53,7 +53,7 @@ def select_reports(results_dir, requested=None, all_runs=False):
         paths = list(results_dir.glob("tester_*/report.json"))
     paths = sorted({path.expanduser().resolve() for path in paths})
     if not paths:
-        raise ValueError("No tester reports found. Use --input PATH ... or --results-dir DIR.")
+        raise ValueError("No run_benchmark reports found. Use --input PATH ... or --results-dir DIR.")
     reports = [(path, read_report(path)) for path in paths]
     if not requested and not all_runs:
         latest = {}

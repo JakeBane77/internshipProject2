@@ -15,7 +15,7 @@ py -3.12 -m venv .venv
 Load one language model in LM Studio and start its local server at `http://127.0.0.1:1234`. Then run:
 
 ```powershell
-.\.venv\Scripts\python.exe tester.py
+.\.venv\Scripts\python.exe run_benchmark.py
 ```
 
 The default workflow uses the **45 rows** in `data/sample.csv` and runs five instructions sequentially: `injection_resistant`, `strict_json`, `contrastive`, `lithuanian_guard`, and `final_check`. That makes 225 independent translation requests. It scores usable translations with COMET, then creates Markdown, CSV, JSON, and a portable HTML report under a new `results/tester_<timestamp>/` folder. Open the printed `report.html` path in a browser.
@@ -24,13 +24,13 @@ The first COMET run may download checkpoint, encoder, and tokenizer files. Evalu
 
 ## Configure a workflow
 
-Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `tester.py`, or override them on the command line. Short aliases and constant names work; repeated instructions remain separate numbered runs.
+Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `run_benchmark.py`, or override them on the command line. Short aliases and constant names work; repeated instructions remain separate numbered runs.
 
 ```powershell
-.\.venv\Scripts\python.exe tester.py --input data/test_set.csv --instructions strict_json final_check
-.\.venv\Scripts\python.exe tester.py --instructions INJECTION_RESISTANT_INSTRUCTION STRICT_JSON_INSTRUCTION
-.\.venv\Scripts\python.exe tester.py --instructions strict_json final_check strict_json --comet-device cpu
-.\.venv\Scripts\python.exe tester.py --list-instructions
+.\.venv\Scripts\python.exe run_benchmark.py --input data/test_set.csv --instructions strict_json final_check
+.\.venv\Scripts\python.exe run_benchmark.py --instructions INJECTION_RESISTANT_INSTRUCTION STRICT_JSON_INSTRUCTION
+.\.venv\Scripts\python.exe run_benchmark.py --instructions strict_json final_check strict_json --comet-device cpu
+.\.venv\Scripts\python.exe run_benchmark.py --list-instructions
 ```
 
 | Option | Behavior / default |
@@ -39,7 +39,7 @@ Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `tester.py`, or 
 | `--instructions NAME ...` | Ordered instruction sequence; the five presets listed above. |
 | `--model` | LM Studio model ID; otherwise selects the single loaded language or vision-language model. |
 | `--base-url` | Server root; `http://127.0.0.1:1234`, without `/v1`. |
-| `--max-tokens` | Output token limit; currently 512 for non-Tilde models and 256 for TildeOpen. TildeOpen's default is defined in `testTildeOpen.py`. |
+| `--max-tokens` | Output token limit; currently 512 for non-Tilde models and 256 for TildeOpen. TildeOpen's default is defined in `translate_tildeopen.py`. |
 | `--timeout` | Seconds allowed per translation request; 300. |
 | `--comet-model` | Reference-based checkpoint; `Unbabel/wmt22-comet-da`, or a local `.ckpt` path. |
 | `--comet-device` | `cpu` (default), `auto`, or `cuda`; `auto` checks Python's PyTorch installation. |
@@ -54,7 +54,7 @@ Chat requests use temperature 0 and seed 42. A fixed seed does not guarantee ide
 
 ## Prompt selection
 
-`promptInstructions.py` defines prompt text and one `INSTRUCTION_PRESETS` registry. Each entry records its text and source format; `INSTRUCTION_VARIANTS` is derived for CLI compatibility.
+`prompts.py` defines prompt text and one `INSTRUCTION_PRESETS` registry. Each entry records its text and source format; `INSTRUCTION_VARIANTS` is derived for CLI compatibility.
 
 | Alias | Input format | Purpose |
 | --- | --- | --- |
@@ -82,9 +82,9 @@ MY_INSTRUCTION = (
 "my_variant": InstructionPreset(MY_INSTRUCTION, source_format="json"),
 ```
 
-Use `source_format="raw"` for instructions expecting plain text. Restart after editing, then run `tester.py --instructions my_variant final_check`.
+Use `source_format="raw"` for instructions expecting plain text. Restart after editing, then run `run_benchmark.py --instructions my_variant final_check`.
 
-Standalone `test.py` uses the `INSTRUCTION` assignment unless `--instruction` is supplied. `tester.py` uses its own `DEFAULT_INSTRUCTIONS`. Keep the prompt module unchanged during a workflow: its hash is checked to prevent comparing changed definitions under one run. Prompt rules mitigate injection but do not guarantee resistance; inspect attack cases as well as COMET scores.
+Standalone `translate.py` uses the `INSTRUCTION` assignment unless `--instruction` is supplied. `run_benchmark.py` uses its own `DEFAULT_INSTRUCTIONS`. Keep the prompt module unchanged during a workflow: its hash is checked to prevent comparing changed definitions under one run. Prompt rules mitigate injection but do not guarantee resistance; inspect attack cases as well as COMET scores.
 
 ### Qwen thinking mode and output limits
 
@@ -93,7 +93,7 @@ Qwen3.5 can spend the output budget on reasoning before producing its final answ
 For short translation segments, disable thinking first and use 256-512 output tokens. Non-Tilde runners currently default to 512; TildeOpen retains 256. Set the budget explicitly for a run with:
 
 ```powershell
-.\.venv\Scripts\python.exe tester.py --max-tokens 512
+.\.venv\Scripts\python.exe run_benchmark.py --max-tokens 512
 ```
 
 The installed `qwen/qwen3.5-9b` model configuration provides an **Enable Thinking** control, enabled by default. In LM Studio, open the Qwen model's settings, turn **Enable Thinking** off, and apply the setting to the model used by the local server. Apply/reload the model if LM Studio requests it; a chat-only setting may not affect API requests. If the toggle is unavailable or the API still returns reasoning, the model's **Prompt Template** can be overridden by adding this line before the existing Jinja template:
@@ -111,10 +111,10 @@ If keeping thinking enabled, try `--max-tokens 1024` initially and check for `fi
 TildeOpen requires its dedicated reference completion template:
 
 ```powershell
-.\.venv\Scripts\python.exe tester.py --model tildeai_tildeopen-30b --instructions TILDEOPEN_PROMPT_TEMPLATE
+.\.venv\Scripts\python.exe run_benchmark.py --model tildeai_tildeopen-30b --instructions TILDEOPEN_PROMPT_TEMPLATE
 ```
 
-`test.py` detects IDs containing `TildeOpen`, ignoring case, underscores, and hyphens, and uses the builder in `testTildeOpen.py`. Keep that name in custom model aliases. Each source replaces `{source}` here:
+`translate.py` detects IDs containing `TildeOpen`, ignoring case, underscores, and hyphens, and uses the builder in `translate_tildeopen.py`. Keep that name in custom model aliases. Each source replaces `{source}` here:
 
 ```text
 English: Good morning.
@@ -175,24 +175,24 @@ Every expected ID appears in the final JSON, including missing or failed transla
 | Placeholder preservation | Exact counts of supported placeholders: `{name}`, `{{name}}`, and `:count`. |
 | HTML preservation | Exact sequence of complete tags and attributes, including quoted `>` characters. Prose is ignored; tag spelling, whitespace, and attribute changes count as differences. |
 
-Reports also include time range, successful-request time, population score standard deviation, score range, category statistics, and configuration/prompt hashes. Full field definitions come from `src/reporting.py` and appear in the report's **Column guide**, JSON metadata, and HTML header tooltips. Failed translations count as failures in applicable preservation checks. These checks do not grade prose, enforce the glossary, or establish injection resistance. Initial model loading, warm-up, and fixed instruction order can affect timing.
+Reports also include time range, successful-request time, population score standard deviation, score range, category statistics, and configuration/prompt hashes. Full field definitions come from `src/benchmark_reports.py` and appear in the report's **Column guide**, JSON metadata, and HTML header tooltips. Failed translations count as failures in applicable preservation checks. These checks do not grade prose, enforce the glossary, or establish injection resistance. Initial model loading, warm-up, and fixed instruction order can affect timing.
 
 ## Resume COMET scoring without retranslating
 
-`tester.py` calls `score_workflow()` from `scoreWorkflow.py` after translation. The same scoring stage can be run separately if COMET fails, is interrupted, or never starts. Use recovery after `tester.py` has stopped for that workflow folder.
+`run_benchmark.py` calls `score_workflow()` from `score_workflow.py` after translation. The same scoring stage can be run separately if COMET fails, is interrupted, or never starts. Use recovery after `run_benchmark.py` has stopped for that workflow folder.
 
 ```powershell
-# Recover the latest tester workflow:
-.\.venv\Scripts\python.exe scoreWorkflow.py
+# Recover the latest benchmark workflow:
+.\.venv\Scripts\python.exe score_workflow.py
 
 # Choose an existing workflow folder (report.json is also accepted):
-.\.venv\Scripts\python.exe scoreWorkflow.py --workflow results/my_workflow
+.\.venv\Scripts\python.exe score_workflow.py --workflow results/my_workflow
 
 # Override saved evaluation settings:
-.\.venv\Scripts\python.exe scoreWorkflow.py --workflow results/my_workflow --device cpu --batch-size 4 --offline
+.\.venv\Scripts\python.exe score_workflow.py --workflow results/my_workflow --device cpu --batch-size 4 --offline
 
 # Rescore all valid translation files, retaining earlier outputs:
-.\.venv\Scripts\python.exe scoreWorkflow.py --workflow results/my_workflow --force
+.\.venv\Scripts\python.exe score_workflow.py --workflow results/my_workflow --force
 ```
 
 Recovery reads the saved input snapshot and translation CSVs; LM Studio is not needed. It reuses complete scored files with matching translation hashes, model, device and batch settings, and scores only the remaining valid files in one COMET process. Interrupted outputs without a valid matching summary are rescored at the instruction-file level. Cached summaries are checked against every ID and CSV score. Changed predictions or settings invalidate affected cached results; different checkpoint revisions are not mixed with reused scores (`--force` rescoring can resolve a revision change).
@@ -201,14 +201,14 @@ The saved COMET checkpoint, device, batch size, offline setting, and HTML prefer
 
 Each scoring attempt keeps its own `logs/comet_<timestamp>.log` and `comet/scoring_<timestamp>/` output directory. Standalone recovery first backs up `report.json` under `logs/report_before_scoring_<timestamp>.json`. It updates the workflow's statistics, statuses, Markdown, CSV, JSON, and a new HTML export when enabled. Earlier scoring files and HTML exports are preserved. The JSON's `comet_attempts` list records reused/scored runs, settings, timing, previous errors, and ignored incomplete outputs. Original workflow wall time is retained; recovery duration is recorded separately.
 
-Completed outputs are retained if scoring is interrupted again; rerun the same command to continue. Recovery does not regenerate failed or missing translations, so incomplete translation coverage can still produce a partial report and nonzero exit status even when COMET finishes successfully. Ctrl+C returns exit code 130. `runComet.py` remains the lower-level scorer for individual CSVs; `scoreWorkflow.py` also updates the surrounding workflow reports. Regenerate cross-model comparisons afterwards to include recovered scores.
+Completed outputs are retained if scoring is interrupted again; rerun the same command to continue. Recovery does not regenerate failed or missing translations, so incomplete translation coverage can still produce a partial report and nonzero exit status even when COMET finishes successfully. Ctrl+C returns exit code 130. `score_translations.py` remains the lower-level scorer for individual CSVs; `score_workflow.py` also updates the surrounding workflow reports. Regenerate cross-model comparisons afterwards to include recovered scores.
 
 ## Compare results across models
 
-Generate a comparison from saved `tester.py` workflows:
+Generate a comparison from saved `run_benchmark.py` workflows:
 
 ```powershell
-.\.venv\Scripts\python.exe compareDifferentResults.py
+.\.venv\Scripts\python.exe compare_models.py
 ```
 
 By default, the comparator discovers `results/tester_*/report.json` and selects the latest workflow per model, including partial or failed workflows. It does not silently substitute an older successful run. Translation and COMET inference are not rerun.
@@ -216,9 +216,9 @@ By default, the comparator discovers `results/tester_*/report.json` and selects 
 Select specific workflow folders or report files, or include historical runs:
 
 ```powershell
-.\.venv\Scripts\python.exe compareDifferentResults.py --input results/first_workflow results/second_workflow/report.json
-.\.venv\Scripts\python.exe compareDifferentResults.py --all-runs
-.\.venv\Scripts\python.exe compareDifferentResults.py --results-dir results --output-dir crossCompare
+.\.venv\Scripts\python.exe compare_models.py --input results/first_workflow results/second_workflow/report.json
+.\.venv\Scripts\python.exe compare_models.py --all-runs
+.\.venv\Scripts\python.exe compare_models.py --results-dir results --output-dir crossCompare
 ```
 
 Explicit inputs are all retained. Repeated instruction runs and historical workflows remain separate entries; their scores are not pooled. Every execution creates a new `crossCompare/comparison_<timestamp>/` folder containing:
@@ -239,28 +239,28 @@ The comparator validates input/prompt hashes and recomputes statistics from save
 Run translation without scoring or workflow reports:
 
 ```powershell
-.\.venv\Scripts\python.exe test.py --input data/sample.csv --instruction strict_json
-.\.venv\Scripts\python.exe testTildeOpen.py --model tildeai_tildeopen-30b --input data/test_set.csv
+.\.venv\Scripts\python.exe translate.py --input data/sample.csv --instruction strict_json
+.\.venv\Scripts\python.exe translate_tildeopen.py --model tildeai_tildeopen-30b --input data/test_set.csv
 ```
 
-`test.py` writes a new timestamped `results/lm_studio_<variant>_<timestamp>.csv`; `--output` chooses an explicit new file. `--model`, `--base-url`, `--max-tokens`, and `--timeout` override defaults. Non-Tilde models default to chat. Explicit `--prompt-format completion` uses three independent English/Lithuanian pairs from `COMPLETION_EXAMPLES`; chat instruction selection is unavailable in that mode.
+`translate.py` writes a new timestamped `results/lm_studio_<variant>_<timestamp>.csv`; `--output` chooses an explicit new file. `--model`, `--base-url`, `--max-tokens`, and `--timeout` override defaults. Non-Tilde models default to chat. Explicit `--prompt-format completion` uses three independent English/Lithuanian pairs from `COMPLETION_EXAMPLES`; chat instruction selection is unavailable in that mode.
 
 Score existing translations with one locally loaded COMET checkpoint:
 
 ```powershell
-.\.venv\Scripts\python.exe runComet.py --input results/first_run.csv results/second_run.csv --device cpu --batch-size 4
-.\.venv\Scripts\python.exe runComet.py --input results/first_run.csv --model "C:\models\wmt22-comet-da\checkpoints\model.ckpt" --offline
+.\.venv\Scripts\python.exe score_translations.py --input results/first_run.csv results/second_run.csv --device cpu --batch-size 4
+.\.venv\Scripts\python.exe score_translations.py --input results/first_run.csv --model "C:\models\wmt22-comet-da\checkpoints\model.ckpt" --offline
 ```
 
-Without `--input`, `runComet.py` selects the most recently modified original `lm_studio_*.csv` directly under `results/`. Supply paths explicitly for workflow files under `tester_*/translations/`. `--output` chooses a new CSV for one input; `--output-dir` chooses the destination for automatically named outputs. Offline checkpoints need their repository layout, including `hparams.yaml` above `checkpoints/`, plus cached encoder/tokenizer files. `--offline` also accepts a cached Hub model ID.
+Without `--input`, `score_translations.py` selects the most recently modified original `lm_studio_*.csv` directly under `results/`. Supply paths explicitly for workflow files under `tester_*/translations/`. `--output` chooses a new CSV for one input; `--output-dir` chooses the destination for automatically named outputs. Offline checkpoints need their repository layout, including `hparams.yaml` above `checkpoints/`, plus cached encoder/tokenizer files. `--offline` also accepts a cached Hub model ID.
 
 COMET maps `source,prediction,reference` to `src,mt,ref`. Invalid rows are rejected by default. `--skip-invalid` retains failed/empty/unfinished rows with blank scores and explanations; duplicate model/ID pairs and malformed CSVs remain errors. At least one valid row is required. Each input produces a scored CSV with `comet_score,comet_model,comet_error`, plus a `.summary.json` with every ID, scored/excluded counts, model/category means, checkpoint, device, package versions, and input hash. Scoring preserves input order and uses zero data-loader workers for Windows compatibility. See [COMET Python usage](https://github.com/Unbabel/COMET#scoring-within-python) and the [default checkpoint](https://huggingface.co/Unbabel/wmt22-comet-da).
 
 Export an existing report again without translation or scoring:
 
 ```powershell
-.\.venv\Scripts\python.exe HTMLmaker.py
-.\.venv\Scripts\python.exe HTMLmaker.py --input results/my_workflow/report.md --output-dir results/my_html_report
+.\.venv\Scripts\python.exe export_html.py
+.\.venv\Scripts\python.exe export_html.py --input results/my_workflow/report.md --output-dir results/my_html_report
 ```
 
 The default is the latest workflow report. Each export requires a new output folder. Share the entire folder: referenced artifacts are copied into `assets/` and links rewritten. The report offers sorting, filtering, navigation, downloads, and print/PDF styling without a server or external assets. Only files within the source report directory are packaged. Missing/outside links are marked unavailable, remote images are omitted, and raw Markdown HTML is shown as text.
@@ -282,15 +282,15 @@ The Windows/Python 3.12 environment was verified with PyTorch `2.15.0+cu132` (CU
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-Both `runComet.py` and `tester.py` default to CPU scoring. Select `--device auto` or `--comet-device auto` to use CUDA when available. To require GPU scoring explicitly:
+Both `score_translations.py` and `run_benchmark.py` default to CPU scoring. Select `--device auto` or `--comet-device auto` to use CUDA when available. To require GPU scoring explicitly:
 
 ```powershell
-.\.venv\Scripts\python.exe runComet.py --device cuda --batch-size 1
+.\.venv\Scripts\python.exe score_translations.py --device cuda --batch-size 1
 ```
 
 A two-segment check using the cached `Unbabel/wmt22-comet-da` checkpoint confirmed GPU scoring, with approximately 2.2 GB peak PyTorch GPU memory allocation at batch size 1. This verifies execution, not translation quality: reference translations were copied as test predictions. Verification artifacts are under `results/gpu_smoke_20261216_123429_899759/`.
 
-The translation model remains loaded after `tester.py` finishes translation requests. When opting into GPU scoring, leave enough VRAM for both models, or run translation and standalone COMET scoring separately, unloading the LM Studio model between stages. The loaded translation model previously occupied nearly all 8 GB of this GPU.
+The translation model remains loaded after `run_benchmark.py` finishes translation requests. When opting into GPU scoring, leave enough VRAM for both models, or run translation and standalone COMET scoring separately, unloading the LM Studio model between stages. The loaded translation model previously occupied nearly all 8 GB of this GPU.
 
 `requirements.txt` pins COMET 2.2.7 and keeps setuptools below 81 because the COMET/torchmetrics stack still imports `pkg_resources`. A deprecation warning alone is not an import failure. COMET requires NumPy below 2 and protobuf below 5.
 
@@ -305,7 +305,20 @@ If model detection fails, load exactly one language model or pass its LM Studio 
 
 ## Code and regression checks
 
-`test.py`, `testTildeOpen.py`, `runComet.py`, `scoreWorkflow.py`, `tester.py`, `HTMLmaker.py`, and `compareDifferentResults.py` are the CLI entry points. Shared process execution, statistics and report finalization live in `src/workflow.py`; CSV validation, HTML parsing, report rendering, and comparison charts also live in `src/`. Prompts remain in `promptInstructions.py`. Generated experiments and comparisons are ignored under `results/` and `crossCompare/`.
+| File | Purpose |
+| --- | --- |
+| `run_benchmark.py` | Run translation instruction variants, COMET scoring, and reports. |
+| `translate.py` | Translate a dataset through LM Studio. |
+| `translate_tildeopen.py` | TildeOpen request builder and direct translation command. |
+| `score_translations.py` | Score translation CSVs with the local COMET library. |
+| `score_workflow.py` | Run or resume a saved workflow's scoring and refresh reports. |
+| `export_html.py` | Export an existing Markdown report as portable HTML. |
+| `compare_models.py` | Compare saved model results and generate cross-model reports. |
+| `prompts.py` | Instruction presets, source formatting, and completion examples. |
+
+Shared process execution, statistics, and report finalization live in `src/benchmark_runtime.py`. Report schemas/rendering live in `src/benchmark_reports.py`, comparison charts in `src/comparison_report.py`, HTML preservation checks in `src/html_preservation.py`, and CSV validation in `src/csv_io.py`.
+
+Saved workflow folders keep the `results/tester_<timestamp>/` naming format and remain readable by the renamed commands. Generated experiments and comparisons are ignored under `results/` and `crossCompare/`.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
