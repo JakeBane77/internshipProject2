@@ -60,7 +60,7 @@ def translation_context(report, run, inputs, folder):
         if text is None:
             raise ValueError(f"Saved instruction {variant} is unavailable in prompts.py.")
         builder = lambda model, source, prompt_format, tokens: translation_runner.build_request(model, source, prompt_format, tokens, text)
-        if translation_runner.is_gemma_model(model) and prompt_format == "completion":
+        if translation_runner.is_translategemma_model(model) and prompt_format == "completion":
             from translate_gemma import create_request_builder
             if not report.get("prompt_template"):
                 raise ValueError("Gemma completion workflow is missing its saved Jinja template.")
@@ -280,7 +280,7 @@ def main(argv=None):
         "classification_counts": {label: sum(row["classification"] == label for row in inputs) for label in ("normal", "injection")},
         "prompt_format": "completion" if tilde else translation_runner.prompt_format_for(model, "auto"),
     }
-    if translation_runner.is_gemma_model(model) and report["prompt_format"] == "completion":
+    if translation_runner.is_translategemma_model(model) and report["prompt_format"] == "completion":
         from translate_gemma import DEFAULT_TEMPLATE
         template_path = folder / "templates" / DEFAULT_TEMPLATE.name
         template_path.parent.mkdir()

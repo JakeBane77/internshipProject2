@@ -54,7 +54,7 @@ Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `run_benchmark.p
 
 Translation is sequential: one source per request, or 300 requests per instruction on the full dataset. COMET batch size controls scoring only. A longer instruction does not require increasing batch size. LM Studio controls model loading, GPU offload, context length, precision, and quantization.
 
-Chat and Gemma completion requests use temperature 0 and seed 42. A fixed seed does not guarantee identical outputs across inference runtimes. Record model revision, quantization, context length, and LM Studio settings alongside experiment results; these are not automatically captured in full.
+Chat and TranslateGemma completion requests use temperature 0 and seed 42. A fixed seed does not guarantee identical outputs across inference runtimes. Record model revision, quantization, context length, and LM Studio settings alongside experiment results; these are not automatically captured in full.
 
 ## Prompt selection
 
@@ -71,7 +71,7 @@ Chat and Gemma completion requests use temperature 0 and seed 42. A fixed seed d
 | `lithuanian_guard` | JSON `source_text` | Task rules written in Lithuanian. |
 | `final_check` | JSON `source_text` | Translation contract with a final consistency checklist. |
 
-For Qwen, EuroLLM and other chat models, `/v1/chat/completions` receives the selected instruction as a system message and the source as a user message. JSON presets encode user content as `{"source_text": "..."}`. Source text cannot create additional API message roles. Reference translations and glossary entries are not sent to the model. LM Studio applies the loaded model's chat template for those requests. **Gemma 1–3 now default to `/v1/completions` with locally rendered Jinja**, described below; TildeOpen retains its separate completion template.
+For **regular Gemma** (including `google/gemma-3-12b`), Qwen, EuroLLM and other chat models, `/v1/chat/completions` receives the selected instruction as a system message and the source as a user message. JSON presets encode user content as `{"source_text": "..."}`. Source text cannot create additional API message roles. Reference translations and glossary entries are not sent to the model. LM Studio applies the loaded model's chat template for those requests. **Only TranslateGemma uses the custom locally rendered Jinja completion path** described below. TildeOpen retains its separate reference completion template.
 
 To add a preset, define its text, then add one entry **inside the existing registry**:
 
@@ -90,11 +90,11 @@ Use `source_format="raw"` for instructions expecting plain text. Restart after e
 
 Standalone `translate.py` uses the `INSTRUCTION` assignment unless `--instruction` is supplied. `run_benchmark.py` uses its own `DEFAULT_INSTRUCTIONS`. Keep the prompt module unchanged during a workflow: its hash is checked to prevent comparing changed definitions under one run. Prompt rules mitigate injection but do not guarantee resistance; inspect attack cases as well as COMET scores.
 
-### Gemma completion prompting with Jinja
+### TranslateGemma completion prompting with Jinja
 
-`translate_gemma.py` is the Gemma 1–3 runner, including the project's `google/gemma-3-12b`. `translate.py` and new benchmark runs select it automatically for those model IDs. The selected instruction from `prompts.py` is rendered into [`templates/gemma_prompt.jinja`](templates/gemma_prompt.jinja), followed by the raw or JSON-encoded source according to the instruction preset:
+`translate_gemma.py` is the **TranslateGemma-only** runner. Regular Gemma uses the shared chat runner in `translate.py`. New benchmark runs choose the correct path automatically. For TranslateGemma, the selected instruction from `prompts.py` is rendered into [`templates/gemma_prompt.jinja`](templates/gemma_prompt.jinja), followed by the raw or JSON-encoded source according to the instruction preset:
 
-**TranslateGemma is also recognized**, including `translategemma-12b-it`, `google/translategemma-12b-it` and vendor-prefixed GGUF names. It uses this same local Jinja completion path. The earlier name detector missed `translategemma`, causing it to fall back to chat; this is fixed. The runner prints `API endpoint: .../v1/completions` before translation starts. Restart a running process to load the fix.
+Recognized TranslateGemma IDs include `translategemma-12b-it`, `google/translategemma-12b-it` and vendor-prefixed GGUF names. The runner prints `API endpoint: .../v1/completions` for TranslateGemma and `.../v1/chat/completions` for regular Gemma before translation starts. Restart a running process to load routing changes.
 
 ```jinja
 {{ bos_token }}<start_of_turn>user
@@ -107,26 +107,26 @@ Standalone `translate.py` uses the `INSTRUCTION` assignment unless `--instructio
 This follows the [Gemma 1–3 turn format](https://gemma.ai/get-started/prompt-formatting/#gemma-1-3), with instructions included in the initial user turn. The client renders the Jinja using Jinja2 and sends the completed string as `prompt` to `/v1/completions`; there is no `messages` array. The [LM Studio completions endpoint](https://lmstudio.ai/docs/developer/openai-compat/completions) does not apply its configured prompt template, so the template is rendered by this project, not by an LM Studio UI setting.
 
 ```powershell
-.\.venv\Scripts\python.exe translate_gemma.py --model google/gemma-3-12b --input data/sample.csv --instruction strict_json
+.\.venv\Scripts\python.exe translate_gemma.py --model translategemma-12b-it --input data/sample.csv --instruction strict_json
 
-# Automatic Gemma routing through the shared runner:
+# Regular Gemma uses chat completions through the shared runner:
 .\.venv\Scripts\python.exe translate.py --model google/gemma-3-12b --instruction final_check
 
-# All selected presets work with Gemma completions:
+# Regular Gemma benchmarks also use chat completions:
 .\.venv\Scripts\python.exe run_benchmark.py --model google/gemma-3-12b --instructions strict_json final_check
 
 # TranslateGemma also uses raw completions:
 .\.venv\Scripts\python.exe run_benchmark.py --model translategemma-12b-it --instructions strict_json final_check
 
 # Standalone template override:
-.\.venv\Scripts\python.exe translate_gemma.py --model google/gemma-3-12b --gemma-template templates/gemma_prompt.jinja
+.\.venv\Scripts\python.exe translate_gemma.py --model translategemma-12b-it --gemma-template templates/gemma_prompt.jinja
 ```
 
-Keep `instruction` and `source_text` as template variables so each benchmark preset and input is rendered correctly. Prompt text continues to have a single definition in `prompts.py`; the Jinja controls where it is inserted and how the model turns are delimited. Source text is passed as a variable and is not executed as Jinja code. Gemma does not use the generic three-example completion prompt. Its default output limit is 512, with `stop: ["<end_of_turn>", "<eos>"]`, allowing multiline translations. Responses are read from `choices[0].text` and saved in the usual translation CSV format.
+Keep `instruction` and `source_text` as template variables so each benchmark preset and input is rendered correctly. Prompt text continues to have a single definition in `prompts.py`; the Jinja controls where it is inserted and how the model turns are delimited. Source text is passed as a variable and is not executed as Jinja code. TranslateGemma does not use the generic three-example completion prompt. Its default output limit is 512, with `stop: ["<end_of_turn>", "<eos>"]`, allowing multiline translations. Responses are read from `choices[0].text`; regular Gemma chat responses use `choices[0].message.content`. Both save the usual translation CSV format.
 
-Each new Gemma benchmark snapshots the template under its workflow's `templates/`, stores its hash and request format, and uses that frozen copy for all instruction runs and recovery. Editing the project default affects new experiments; editing a saved template is rejected during recovery/comparison validation. Standalone recovery stores the template path as a hint and fingerprints the actual rendered request; if a custom template moves, pass its new location with `--gemma-template`.
+Each new TranslateGemma benchmark snapshots the template under its workflow's `templates/`, stores its hash and request format, and uses that frozen copy for all instruction runs and recovery. Regular Gemma does not copy or render the custom Jinja template. Editing the project default affects new TranslateGemma experiments; editing a saved template is rejected during recovery/comparison validation. Standalone recovery stores the template path as a hint and fingerprints the actual rendered request; if a custom template moves, pass its new location with `--gemma-template`.
 
-Older Gemma chat CSVs and benchmark workflows retain their original chat format when resumed through `translate.py` or `run_benchmark.py --resume`; formats are not mixed within those runs. Start a new workflow to measure the new Jinja completion path. The dedicated `translate_gemma.py` entry point requires completions. Other Gemma generations with different turn-token formats, such as Gemma 4, are outside this template's scope.
+Regular Gemma chat CSVs and benchmark workflows can resume normally through `translate.py` or `run_benchmark.py --resume`. Regular Gemma completion configurations from the earlier implementation are rejected; start a new chat workflow/output instead. Formats are not mixed within saved runs. The dedicated `translate_gemma.py` entry point and `--gemma-template` option accept TranslateGemma only.
 
 TranslateGemma chat configurations are explicitly rejected, including old workflow resumes, to prevent additional `/v1/chat/completions` requests. Start a **new workflow/output** for TranslateGemma rather than resuming a saved chat run. Existing outputs are retained. The [TranslateGemma model card](https://huggingface.co/google/translategemma-12b-it) describes its official language-code template and manual alternative prompting; this project's Jinja uses the selected experimental instruction presets with Gemma 3 turn tokens.
 
@@ -243,7 +243,7 @@ input.csv                         Exact input snapshot used by every instruction
 translations/NN_<instruction>.csv Per-ID translation results
 translations/NN_<instruction>.state.json Saved request settings for translation recovery
 translations/translation_backups/       Earlier CSV/state files when retrying saved output
-templates/gemma_prompt.jinja       Frozen Gemma template, when the workflow uses it
+templates/gemma_prompt.jinja       Frozen TranslateGemma template, when the workflow uses it
 comet/scoring_<timestamp>/        Scored CSVs and summaries for each scoring attempt
 sacrebleu/                        Per-ID BLEU/chrF++ CSVs and corpus summaries
 logs/                             Dependency, translation, and scoring logs
@@ -392,11 +392,11 @@ Run translation without scoring or workflow reports:
 
 ```powershell
 .\.venv\Scripts\python.exe translate.py --input data/sample.csv --instruction strict_json
-.\.venv\Scripts\python.exe translate_gemma.py --model google/gemma-3-12b --input data/sample.csv --instruction strict_json
+.\.venv\Scripts\python.exe translate_gemma.py --model translategemma-12b-it --input data/sample.csv --instruction strict_json
 .\.venv\Scripts\python.exe translate_tildeopen.py --model tildeai_tildeopen-30b --input data/test_set.csv
 ```
 
-`translate.py` writes a new timestamped `results/lm_studio_<variant>_<timestamp>.csv`; `--output` chooses an explicit file and resumes it if it already exists. `--model`, `--base-url`, `--max-tokens`, and `--timeout` override defaults. Gemma 1–3 default to Jinja completions; TildeOpen uses its reference completion prompt; other models default to chat. Explicit `--prompt-format completion` for a non-Gemma, non-Tilde model uses three independent English/Lithuanian pairs from `COMPLETION_EXAMPLES`, without instruction-preset selection.
+`translate.py` writes a new timestamped `results/lm_studio_<variant>_<timestamp>.csv`; `--output` chooses an explicit file and resumes it if it already exists. `--model`, `--base-url`, `--max-tokens`, and `--timeout` override defaults. Regular Gemma, Qwen and EuroLLM use chat. TranslateGemma uses custom Jinja completions; TildeOpen uses its reference completion prompt. Explicit `--prompt-format completion` for another non-Gemma, non-Tilde model uses three independent English/Lithuanian pairs from `COMPLETION_EXAMPLES`, without instruction-preset selection.
 
 Score existing translations with one locally loaded COMET checkpoint:
 
@@ -462,8 +462,8 @@ If model detection fails, load exactly one language model or pass its LM Studio 
 | --- | --- |
 | `run_benchmark.py` | Run or resume translation instruction variants, COMET, BLEU/chrF++ scoring, and reports. |
 | `translate.py` | Translate a dataset through LM Studio. |
-| `translate_gemma.py` | Gemma 1–3 Jinja completion request builder and direct translation command. |
-| `templates/gemma_prompt.jinja` | Gemma turn layout with instruction and source variables; rendered locally. |
+| `translate_gemma.py` | TranslateGemma-only Jinja completion request builder and direct translation command. |
+| `templates/gemma_prompt.jinja` | TranslateGemma turn layout with instruction and source variables; rendered locally. |
 | `translate_tildeopen.py` | TildeOpen request builder and direct translation command. |
 | `score_translations.py` | Score translation CSVs with the local COMET library. |
 | `score_workflow.py` | Run or resume a saved workflow's scoring and refresh reports. |

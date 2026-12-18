@@ -1,4 +1,4 @@
-"""Translate with Gemma 1-3 through raw completions and a locally rendered Jinja prompt."""
+"""Translate with TranslateGemma through raw completions and a local Jinja prompt."""
 
 import sys
 from functools import partial
@@ -28,6 +28,9 @@ def create_request_builder(instruction=None, template_path=None):
 
 
 def _build_request(model, source, prompt_format, max_tokens, *, instruction, template):
+    from translate import is_translategemma_model
+    if not is_translategemma_model(model):
+        raise ValueError("Custom Jinja completions are only for TranslateGemma; regular Gemma uses chat completions.")
     if prompt_format != "completion":
         raise ValueError("The Gemma Jinja runner requires completion format.")
     try:

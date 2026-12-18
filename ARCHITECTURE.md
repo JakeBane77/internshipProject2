@@ -24,7 +24,7 @@ One workflow uses one selected translation model. For example, 300 inputs and fi
 ## What happens during a benchmark
 
 1. **Prepare the experiment.** `run_benchmark.py` validates the dataset, resolves the model and instruction choices, creates a workflow folder, and copies the input to `input.csv`. It records hashes of the snapshot and prompts, plus generation and scoring settings.
-2. **Generate translations.** It starts `translate.py` as a child process for each selected instruction. Each CSV row becomes one HTTP request to the local LM Studio server. Gemma 1–3 use the Jinja completion builder in `translate_gemma.py`; TildeOpen uses its reference builder. Responses, errors and request times are checkpointed atomically to `translations/`, with an adjacent request-state file. Recovery skips completed IDs and instruction runs by default.
+2. **Generate translations.** It starts `translate.py` as a child process for each selected instruction. Each CSV row becomes one HTTP request to the local LM Studio server. Regular Gemma uses chat; only TranslateGemma uses the Jinja completion builder in `translate_gemma.py`. TildeOpen uses its reference builder. Responses, errors and request times are checkpointed atomically to `translations/`, with an adjacent request-state file. Recovery skips completed IDs and instruction runs by default.
 3. **Run COMET.** `score_workflow.py:score_workflow()` validates saved translations and reuses matching COMET outputs. It invokes `score_translations.py` in a child process for files that still need scores. The child loads a local COMET checkpoint through PyTorch and scores source/prediction/reference triples.
 4. **Run SacreBLEU.** `score_sacrebleu.py:score_workflow()` runs directly in the benchmark process. It saves per-ID BLEU and chrF++ diagnostics and corpus scores, or reuses valid existing outputs. It needs no model weights.
 5. **Produce reports.** Shared runtime code joins results by input ID and calculates completion, timing, score coverage, category scores, and placeholder/HTML preservation for Normal, Injection and Combined. `src/benchmark_reports.py` writes JSON, CSV and Markdown. `export_html.py` creates the portable HTML report and copies linked artifacts.
@@ -53,9 +53,9 @@ sequenceDiagram
     Note over B,F: After all instruction runs, score saved translations and generate reports
 ```
 
-Qwen, EuroLLM and other chat models use `/v1/chat/completions`: the instruction is a system message and the source is a user message. Injection-resistant presets encode the source as JSON data. Gemma 1–3 use `/v1/completions`, with the chosen instruction and encoded source rendered locally through `templates/gemma_prompt.jinja` inside Gemma's user/model turn tokens. LM Studio receives the finished `prompt` string and applies no additional template on this endpoint. TildeOpen also uses `/v1/completions`, through its separate reference builder in `translate_tildeopen.py`.
+Regular Gemma, Qwen and EuroLLM use `/v1/chat/completions`: the instruction is a system message and the source is a user message, formatted by LM Studio. Injection-resistant presets encode the source as JSON data. Only TranslateGemma uses the custom Jinja `/v1/completions` path, with the chosen instruction and source rendered locally through `templates/gemma_prompt.jinja`. LM Studio receives the finished `prompt` string and applies no additional template on this endpoint. TildeOpen also uses `/v1/completions`, through its separate reference builder in `translate_tildeopen.py`.
 
-New Gemma workflows snapshot the Jinja template under their own `templates/`, record its hash and request format, and use that frozen file for every instruction run and resume. Comparison exports copy the template and validate its hash. Older Gemma chat workflows continue with their saved chat format; new benchmarks use completions. Prompt-comparison cohorts keep the request format/template hash constant within a model.
+New TranslateGemma workflows snapshot the Jinja template under their own `templates/`, record its hash and request format, and use that frozen file for every instruction run and resume. Comparison exports copy the template and validate its hash. Regular Gemma uses chat without this custom template. Saved regular Gemma completion runs and TranslateGemma chat runs require a new workflow rather than mixing formats. Prompt-comparison cohorts keep the request format/template hash constant within a model.
 
 Dataset reference translations and `data/glossary.csv` are not automatically inserted into translation requests. The glossary is supporting project data; automatic terminology enforcement is not part of the current pipeline. TildeOpen's built-in example belongs to its prompt template and is separate from dataset references.
 
@@ -109,8 +109,8 @@ The names are easy to confuse: **`score_workflow.py:score_workflow()` handles th
 | [`prompts.py`](prompts.py) | Prompt registry, source encoding, completion examples and TildeOpen template. |
 | [`translate.py`](translate.py) | Dataset reading, LM Studio model detection, request execution and translation CSV writing. |
 | [`translate_tildeopen.py`](translate_tildeopen.py) | TildeOpen completion request builder and direct translation entry point; reuses the main translation runner. |
-| [`translate_gemma.py`](translate_gemma.py) | Gemma 1–3 completion builder and direct entry point; compiles Jinja once per run and reuses the shared translation/checkpoint runner. |
-| [`templates/gemma_prompt.jinja`](templates/gemma_prompt.jinja) | Gemma turn tokens and insertion points for the selected instruction and source text. |
+| [`translate_gemma.py`](translate_gemma.py) | TranslateGemma-only completion builder and direct entry point; compiles Jinja once per run and reuses the shared translation/checkpoint runner. |
+| [`templates/gemma_prompt.jinja`](templates/gemma_prompt.jinja) | TranslateGemma turn tokens and insertion points for the selected instruction and source text. |
 | [`score_workflow.py`](score_workflow.py) | Workflow validation, COMET cache/recovery, score attachment and full scoring-recovery entry point. |
 | [`score_translations.py`](score_translations.py) | Local COMET loading/inference and individual CSV scoring outputs. |
 | [`score_sacrebleu.py`](score_sacrebleu.py) | BLEU/chrF++ calculation, signatures, output validation/cache and standalone lexical recovery. |
@@ -137,7 +137,7 @@ data/
   glossary.csv                       Supporting terminology
 results/tester_<timestamp>/
   input.csv                          Exact input snapshot
-  templates/gemma_prompt.jinja        Frozen Gemma completion template, when applicable
+  templates/gemma_prompt.jinja        Frozen TranslateGemma completion template, when applicable
   translations/                      One translation CSV per instruction run
     *.state.json                     Input/request fingerprints and saved generation settings
     translation_backups/             Prior CSV/state files retained during retries

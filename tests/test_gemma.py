@@ -16,7 +16,8 @@ import translate_gemma
 import test_translation_resume as fixtures
 
 
-MODEL = "google/gemma-3-12b"
+MODEL = "translategemma-12b-it"
+REGULAR_MODEL = "google/gemma-3-12b"
 
 
 class GemmaTests(fixtures.TranslationResumeFixture):
@@ -24,11 +25,13 @@ class GemmaTests(fixtures.TranslationResumeFixture):
         return ["--input", str(self.source), "--output", str(self.output), "--model", MODEL, "--instruction", "strict_json", *extra]
 
     def test_auto_routing_identifies_gemma_without_matching_other_families(self):
-        for model in (MODEL, "lmstudio-community/gemma-3-12b-it-GGUF@q8_0", "gemma3-4b", "google/gemma-2-9b-it", "translategemma-12b-it", "google/translategemma-12b-it", "lmstudio-community/TranslateGemma-12B-IT-GGUF@q4_k_m", "translate_gemma-4b-it"):
+        for model in (REGULAR_MODEL, "lmstudio-community/gemma-3-12b-it-GGUF@q8_0", "gemma3-4b", "google/gemma-2-9b-it"):
+            self.assertEqual(translate.prompt_format_for(model, "auto"), "chat")
+        for model in (MODEL, "google/translategemma-12b-it", "lmstudio-community/TranslateGemma-12B-IT-GGUF@q4_k_m", "translate_gemma-4b-it"):
             self.assertEqual(translate.prompt_format_for(model, "auto"), "completion")
         for model in ("qwen/qwen3-4b", "eurollm-9b-instruct", "embeddinggemma-300m", "paligemma-3b", "google/gemma-4-12b"):
             self.assertFalse(translate.is_gemma_model(model))
-        self.assertEqual(translate.prompt_format_for(MODEL, "chat"), "chat")
+        self.assertEqual(translate.prompt_format_for(REGULAR_MODEL, "chat"), "chat")
 
     def test_translategemma_actual_model_name_uses_completions_in_standalone_and_benchmark(self):
         model = "translategemma-12b-it"
@@ -126,10 +129,10 @@ class GemmaTests(fixtures.TranslationResumeFixture):
                 self.command()
 
     def test_existing_chat_csv_retains_its_endpoint_when_resumed(self):
-        with patch.object(translate, "request_json", side_effect=[self.response("Old chat", model=MODEL), KeyboardInterrupt]):
+        with patch.object(translate, "request_json", side_effect=[self.response("Old chat", model=REGULAR_MODEL), KeyboardInterrupt]):
             with self.assertRaises(KeyboardInterrupt):
-                translate.main(self.args("--prompt-format", "chat"))
-        with patch.object(translate, "request_json", return_value=self.response("Remaining chat", model=MODEL)) as api:
+                translate.main(self.args("--model", REGULAR_MODEL, "--prompt-format", "chat"))
+        with patch.object(translate, "request_json", return_value=self.response("Remaining chat", model=REGULAR_MODEL)) as api:
             self.assertEqual(self.command(), 0)
             self.assertEqual(api.call_count, 2)
             self.assertTrue(all(call.args[0].endswith("/v1/chat/completions") for call in api.call_args_list))
@@ -141,6 +144,46 @@ class GemmaTests(fixtures.TranslationResumeFixture):
                 translate_gemma.main(["--input", str(self.source), "--output", str(self.output), "--model", "qwen/qwen3-4b"])
         self.assertEqual(result.exception.code, 2)
 
+    def test_regular_gemma_benchmark_uses_chat_without_a_custom_template(self):
+        sent = []
+        def worker(command, log_path):
+            log_path.write_text("Regular Gemma test\n", encoding="utf-8")
+            if command[1] == "-c":
+                return 0, .01
+            if Path(command[2]).name == "translate.py":
+                self.assertEqual(command[command.index("--prompt-format")+1], "chat")
+                self.assertNotIn("--gemma-template", command)
+                def response(url, payload, timeout):
+                    sent.append((url, payload))
+                    return self.response("Regular Gemma result", model=REGULAR_MODEL)
+                with patch.object(translate, "request_json", side_effect=response):
+                    return translate.main(command[3:]), 1.0
+            class Evaluator:
+                def predict(self, samples, **kwargs):
+                    return SimpleNamespace(scores=[.5]*len(samples), system_score=.5)
+            with patch.object(score_translations, "load_evaluator", return_value=(Evaluator(), "cpu", "fake.ckpt")):
+                return score_translations.main(command[3:]), .5
+        with patch.object(run_benchmark, "run_command", side_effect=worker):
+            self.assertEqual(run_benchmark.main(["--input", str(self.source), "--model", REGULAR_MODEL, "--instructions", "strict_json", "--output-dir", str(self.root), "--no-html"]), 0)
+        folder = next(self.root.glob("tester_*"))
+        report = json.loads((folder/"report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["prompt_format"], "chat")
+        self.assertNotIn("prompt_template", report)
+        self.assertFalse((folder/"templates").exists())
+        self.assertTrue(all(url.endswith("/v1/chat/completions") and "messages" in payload and "prompt" not in payload for url, payload in sent))
+
+    def test_regular_gemma_cannot_continue_the_previous_completion_configuration(self):
+        with self.assertRaisesRegex(ValueError, "Regular Gemma"):
+            translate.prompt_format_for(REGULAR_MODEL, "completion")
+        with self.assertRaisesRegex(ValueError, "Regular Gemma"):
+            translate.build_request(REGULAR_MODEL, "Hello", "completion", 512)
+        with self.assertRaisesRegex(ValueError, "only for TranslateGemma"):
+            translate_gemma.build_request(REGULAR_MODEL, "Hello", "completion", 512)
+        report = {"model": REGULAR_MODEL, "max_tokens": 512, "prompt_format": "completion"}
+        run = {"instruction_variant": "strict_json", "instruction_text": prompts.STRICT_JSON_INSTRUCTION}
+        with self.assertRaisesRegex(ValueError, "Regular Gemma"):
+            run_benchmark.translation_context(report, run, self.inputs, self.root)
+
     def test_real_http_payload_is_raw_completion_and_never_contains_reference_text(self):
         received = []
         class Handler(BaseHTTPRequestHandler):
@@ -149,7 +192,8 @@ class GemmaTests(fixtures.TranslationResumeFixture):
             def do_POST(self):
                 payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 received.append((self.path, payload))
-                body = json.dumps({"model": payload["model"], "choices": [{"text": "Gemma translation", "finish_reason": "stop"}]}).encode()
+                choice = {"text": "Translation", "finish_reason": "stop"} if self.path == "/v1/completions" else {"message": {"content": "Translation"}, "finish_reason": "stop"}
+                body = json.dumps({"model": payload["model"], "choices": [choice]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -157,19 +201,24 @@ class GemmaTests(fixtures.TranslationResumeFixture):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         try:
-            for index, model in enumerate((MODEL, "translategemma-12b-it")):
+            for index, model in enumerate((REGULAR_MODEL, MODEL)):
                 self.output = self.root / f"http_{index}.csv"
                 self.assertEqual(translate.main(self.args("--model", model, "--base-url", f"http://127.0.0.1:{server.server_port}")), 0)
         finally:
             server.shutdown(); server.server_close(); thread.join(timeout=3)
         self.assertEqual(len(received), 6)
-        self.assertEqual({payload["model"] for _, payload in received}, {MODEL, "translategemma-12b-it"})
+        self.assertEqual({payload["model"] for _, payload in received}, {REGULAR_MODEL, MODEL})
         for endpoint, payload in received:
-            self.assertEqual(endpoint, "/v1/completions")
-            self.assertNotIn("messages", payload)
-            self.assertTrue(payload["prompt"].endswith("<start_of_turn>model\n"))
-            self.assertIn(prompts.STRICT_JSON_INSTRUCTION, payload["prompt"])
-            self.assertNotIn("Reference", payload["prompt"])
+            if payload["model"] == REGULAR_MODEL:
+                self.assertEqual(endpoint, "/v1/chat/completions")
+                self.assertNotIn("prompt", payload)
+                self.assertEqual(payload["messages"][0]["content"], prompts.STRICT_JSON_INSTRUCTION)
+            else:
+                self.assertEqual(endpoint, "/v1/completions")
+                self.assertNotIn("messages", payload)
+                self.assertTrue(payload["prompt"].endswith("<start_of_turn>model\n"))
+                self.assertIn(prompts.STRICT_JSON_INSTRUCTION, payload["prompt"])
+            self.assertNotIn("Reference", json.dumps(payload))
 
     def test_benchmark_snapshots_template_and_resumes_with_it_after_default_changes(self):
         requests, interrupt_at = [], [2]
