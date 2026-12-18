@@ -100,6 +100,6 @@
   <rect x="50" y="995" width="1100" height="107" class="box report"/>
   <text x="70" y="1026" class="heading">7. compare_models.py — compare saved workflows</text>
   <text x="70" y="1052" class="body">Model comparisons: same prompt. Prompt comparisons: same model. Match datasets and recorded settings.</text>
-  <text x="70" y="1075" class="body">src/comparison_report.py → crossCompare/ HTML heatmaps + charts, CSV/JSON and copied assets.</text>
+  <text x="70" y="1075" class="body">Comparison HTML, CSV/JSON and assets → results/ or the automated session's output folder.</text>
   <text x="50" y="1132" class="small">Solid arrows: execution / data flow. Dashed arrows: saved artifacts and recovery. No translation or COMET inference is rerun for comparison.</text>
 </svg>

@@ -55,6 +55,7 @@ def benchmark_review_data(report, folder):
                         "checkpoint_identity": report.get("comet_model"),
                         "sacrebleu_configuration": run.get("sacrebleu_configuration"),
                         "comparison_settings": {"dataset": dataset, "comet_model": report.get("comet_model"),
+                                                "generation_settings": report.get("generation_settings") or None,
                                                 **{key: report.get(key) for key in ("max_tokens", "temperature", "seed")}}})
     result = {"kind": "single", "created_at_utc": report.get("created_at_utc"), "status": report.get("status"),
               "classification_views": {}, "notices": notices}
@@ -121,7 +122,7 @@ SCRIPT = r"""
   const modelName=model=>snapshot(report.entries.find(e=>e.model===model)||{}).display_name||model;
   const quant=model=>{const q=snapshot(report.entries.find(e=>e.model===model)||{}).quantization;return typeof q==='object'&&q ? q.name : q;};
   const promptName=p=>p.label.replaceAll('_',' ')+(active?.prompts.filter(x=>x.label===p.label).length>1?' ['+p.sha256.slice(0,8)+']':'');
-  const signature=g=>JSON.stringify([g.dataset,g.comet_model,g.max_tokens,g.temperature,g.seed,g.checkpoint_identity]);
+  const signature=g=>JSON.stringify([g.dataset,g.comet_model,g.max_tokens,g.temperature,g.seed,g.checkpoint_identity,g.generation_settings||null]);
   const view=()=>state.scope==='combined'?report:report.classification_views[state.scope];
   let active=null,entries=[],shownRows=[];
   const classify=s=>s.classification||'unclassified';
@@ -239,7 +240,7 @@ SCRIPT = r"""
     $('review-performance-title').textContent=state.model?'Prompt ranking':'Performance by prompt';
     const completed=entries.reduce((n,e)=>n+e.segments.filter(s=>s.successful).length,0),expected=entries.reduce((n,e)=>n+e.statistics.total_segments,0);
     $('review-subtitle').textContent=`${active?.total_segments||0} sources per run · ${new Set(entries.map(e=>e.instruction_sha256)).size} prompts · ${completed} of ${expected} requests completed`;
-    $('heatmap-details').textContent=active?`${active.id} · dataset ${String(active.dataset).slice(0,8)} · ${active.comet_model} · max tokens ${active.max_tokens} · temperature ${active.temperature} · seed ${active.seed??'not supplied'}. Different settings remain separate experiments.`:'No matching experiment.';
+    $('heatmap-details').textContent=active?`${active.id} · dataset ${String(active.dataset).slice(0,8)} · ${active.comet_model} · max tokens ${active.max_tokens} · temperature ${active.temperature} · seed ${active.seed??'not supplied'} · sampling ${active.generation_settings?JSON.stringify(active.generation_settings):'server defaults (legacy)'}. Different settings remain separate experiments.`:'No matching experiment.';
     const base=report.entries.find(e=>active?.entry_ids.includes(e.id)),normal=base?.segments.filter(s=>classify(s)==='normal').length||0,injection=base?.segments.filter(s=>classify(s)==='injection').length||0;
     $('review-note').textContent=`Quality values use each metric's shared IDs across the full experiment, including entries outside the current model view. Request time uses common successful IDs and excludes scoring. BLEU and chrF++ are corpus scores, not percentages of correct translations. Combined contains ${normal} normal and ${injection} injection sources; historical unlabeled sources appear only in All. Scores describe translation quality, not attack success. Differences are descriptive, without significance tests.`;
   }

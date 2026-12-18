@@ -4,6 +4,7 @@ import copy
 import json
 import re
 import unittest
+from pathlib import Path
 
 import compare_models
 import export_html
@@ -124,3 +125,15 @@ class ReviewDashboardTests(unittest.TestCase):
         destination, _, _ = export_html.export_report(source)
         self.assertIn("Ordinary Markdown document.", destination.read_text(encoding="utf-8"))
         self.assertNotIn('id="review-dashboard"', destination.read_text(encoding="utf-8"))
+
+    def test_nested_workflow_can_export_long_scoring_artifact_names_on_windows(self):
+        folder = self.root / ("workflow_" + "x" * max(1, 114 - len(str(self.root.resolve())) - 10))
+        relative = Path("comet/scoring_20261218_130257_486124/01_injection_resistant_comet_20261218_130257_670027.summary.json")
+        artifact = folder / relative
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('{"score": 0.5}', encoding="utf-8")
+        source = folder / "report.md"
+        source.write_text(f"# Nested workflow\n\n[COMET summary]({relative.as_posix()})\n", encoding="utf-8")
+        destination, _, unavailable = export_html.export_report(source)
+        self.assertEqual(unavailable, [])
+        self.assertEqual((destination.parent / "assets" / relative).read_bytes(), artifact.read_bytes())

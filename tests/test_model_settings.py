@@ -84,13 +84,50 @@ class MetadataTests(unittest.TestCase):
 
 
 class ModelSettingsTranslationTests(fixtures.TranslationResumeFixture):
+    def test_resume_freezes_generation_profile_when_project_defaults_change(self):
+        self.interrupt()
+        from src.translation_resume import state_path
+        saved = json.loads(state_path(self.output).read_text(encoding="utf-8-sig"))
+        self.assertEqual(saved["generation_settings"]["top_p"], .85)
+        def response(url, payload, timeout):
+            self.assertEqual(payload["top_p"], .85)
+            self.assertEqual(payload["top_k"], 20)
+            self.assertEqual(payload["max_tokens"], 512)
+            return self.response()
+        with patch.dict(model_settings.DEFAULT_GENERATION_SETTINGS, {"top_p": .1}), patch.object(translate, "request_json", side_effect=response):
+            self.assertEqual(self.command(), 0)
+        self.assertEqual(json.loads(state_path(self.output).read_text(encoding="utf-8-sig"))["request_sha256"], saved["request_sha256"])
+
+    def test_legacy_tilde_resume_retains_original_256_limit_and_omitted_seed(self):
+        model = "tildeai_tildeopen-30b"
+        with patch.object(translate, "request_json", side_effect=[self.response(completion=True, model=model), KeyboardInterrupt]):
+            with self.assertRaises(KeyboardInterrupt):
+                translate.main(["--input", str(self.source), "--output", str(self.output), "--model", model,
+                                "--max-tokens", "256", "--generation-settings", "{}"])
+        def response(url, payload, timeout):
+            self.assertEqual(payload["max_tokens"], 256)
+            self.assertNotIn("seed", payload)
+            self.assertNotIn("top_p", payload)
+            return self.response(completion=True, model=model)
+        with patch.object(translate, "request_json", side_effect=response):
+            self.assertEqual(self.command(), 0)
+
+    def test_invalid_or_changed_generation_parameters_do_not_send_requests(self):
+        with patch.object(translate, "request_json", return_value=self.response()):
+            self.assertEqual(self.command(initial=True), 0)
+        for profile in ('{"top_p": 2}', '{"model": "other"}', '{"top_p": 0.1}'):
+            with self.subTest(profile=profile), patch.object(translate, "request_json") as api:
+                with self.assertRaises(ValueError):
+                    self.command("--generation-settings", profile)
+                api.assert_not_called()
+
     def test_snapshot_is_saved_before_first_request_and_omits_source_and_reference(self):
         def response(url, payload, timeout):
             data = model_settings.read_settings(model_settings.settings_path(self.output))
             snapshot = data["snapshots"][0]
             self.assertEqual(snapshot["server"]["load_settings"]["context_length"], 2048)
             self.assertEqual(snapshot["request"]["endpoint"], "/v1/chat/completions")
-            self.assertEqual(snapshot["request"]["parameters"], {"model": "model", "temperature": 0, "seed": 42, "max_tokens": 512, "stream": False})
+            self.assertEqual(snapshot["request"]["parameters"], {"model": "model", **model_settings.DEFAULT_GENERATION_SETTINGS, "max_tokens": 512, "stream": False})
             self.assertEqual(snapshot["pending_ids"], ["001", "002", "003"])
             self.assertNotIn("Source 1", json.dumps(data))
             self.assertNotIn("Reference 1", json.dumps(data))
@@ -120,16 +157,16 @@ class ModelSettingsTranslationTests(fixtures.TranslationResumeFixture):
         self.assertEqual(snapshot["request"]["parameters"]["seed"], 42)
         self.assertEqual(len(snapshot["server"]["warnings"]), 2)
 
-    def test_tilde_snapshot_records_stop_sequence_and_omitted_seed(self):
+    def test_tilde_snapshot_records_stop_sequence_shared_seed_and_512_token_limit(self):
         model = "tildeai_tildeopen-30b"
         self.output = self.root / "tilde.csv"
         with patch.object(model_settings, "_get_json", return_value={"models": [native_model(model)]}), patch.object(translate, "request_json", return_value=self.response(completion=True, model=model)):
             self.assertEqual(translate.main(["--input", str(self.source), "--output", str(self.output), "--model", model]), 0)
         snapshot = model_settings.read_settings(model_settings.settings_path(self.output))["snapshots"][0]
         self.assertEqual(snapshot["request"]["endpoint"], "/v1/completions")
-        self.assertEqual(snapshot["request"]["parameters"]["max_tokens"], 256)
+        self.assertEqual(snapshot["request"]["parameters"]["max_tokens"], 512)
         self.assertEqual(snapshot["request"]["parameters"]["stop"], ["\n"])
-        self.assertNotIn("seed", snapshot["request"]["parameters"])
+        self.assertEqual(snapshot["request"]["parameters"]["seed"], 42)
 
     def test_benchmark_and_comparison_include_settings_and_offline_artifacts(self):
         def worker(command, log_path):

@@ -9,6 +9,7 @@ from pathlib import Path
 from time import perf_counter
 from src.translation_resume import completed, file_hash, read_checkpoint, request_state, state_path
 from src.model_settings import settings_path
+from src.model_settings import DEFAULT_GENERATION_SETTINGS, configured_request_builder, generation_settings
 
 import prompts
 import score_translations as comet_runner
@@ -71,8 +72,9 @@ def translation_context(report, run, inputs, folder):
             builder = create_request_builder(text, template_path)
     if text != run.get("instruction_text") or (run.get("instruction_sha256") and hashlib.sha256(text.encode("utf-8")).hexdigest() != run["instruction_sha256"]):
         raise ValueError(f"Saved instruction {variant} differs from prompts.py; use the original prompt definitions or start a new workflow.")
-    endpoint, payload = builder(model, inputs[0]["source"], prompt_format, report["max_tokens"])
-    state = request_state(folder / "input.csv", model, prompt_format, variant, endpoint, payload, template_path=template_path)
+    profile = report.get("generation_settings")
+    endpoint, payload = configured_request_builder(builder, profile)(model, inputs[0]["source"], prompt_format, report["max_tokens"])
+    state = request_state(folder / "input.csv", model, prompt_format, variant, endpoint, payload, template_path=template_path, generation_settings=profile)
     fields = translation_runner.OUTPUT_FIELDS if "classification" in inputs[0] else [f for f in translation_runner.OUTPUT_FIELDS if f != "classification"]
     return state, fields
 
@@ -98,6 +100,7 @@ def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=F
         command = [sys.executable, "-u", str(ROOT / "translate.py"), "--input", str(snapshot),
                    "--output", str(output), "--model", model, "--base-url", base_url,
                    "--timeout", str(timeout), "--max-tokens", str(report["max_tokens"]), "--prompt-format", state["prompt_format"]]
+        command.extend(["--generation-settings", json.dumps(report.get("generation_settings") or {})])
         if state.get("template_path"):
             command.extend(["--gemma-template", state["template_path"]])
         if not translation_runner.is_tildeopen_model(model):
@@ -149,7 +152,7 @@ def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=F
             save_checkpoint(report, folder)
 
 
-def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False, offline=None, create_html=None, command_runner=None):
+def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False, offline=None, create_html=None, command_runner=None, before_scoring=None):
     """Resume frozen translation runs, then reuse the existing scoring recovery workflow."""
     command_runner = command_runner or run_command
     report_path = path if path.name == "report.json" else path / "report.json"
@@ -162,8 +165,9 @@ def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False
         raise ValueError("prompts.py changed since this workflow started; restore its original contents before resuming translations.")
     if not isinstance(report.get("max_tokens"), int) or report["max_tokens"] <= 0:
         raise ValueError("Saved workflow needs a positive max_tokens setting to resume the same generation configuration.")
-    expected_seed = None if translation_runner.is_tildeopen_model(report["model"]) else 42
-    if report.get("temperature", 0) != 0 or report.get("seed", expected_seed) != expected_seed:
+    profile = generation_settings(report["generation_settings"]) if "generation_settings" in report else {}
+    expected_seed = profile.get("seed", None if translation_runner.is_tildeopen_model(report["model"]) else 42)
+    if report.get("temperature", 0) != profile.get("temperature", 0) or report.get("seed", expected_seed) != expected_seed:
         raise ValueError("Saved temperature/seed does not match the translation runner.")
     for run in report["runs"]:
         state, fields = translation_context(report, run, inputs, folder)
@@ -187,6 +191,8 @@ def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False
     try:
         run_translation_stage(report, folder, inputs, base_url=base_url, timeout=timeout, resume=True,
                               retry_completed=retry_completed, command_runner=command_runner)
+        if before_scoring is not None:
+            before_scoring(report, folder)
     except (Exception, KeyboardInterrupt) as error:
         code = 130 if isinstance(error, KeyboardInterrupt) else 1
         report["status"] = attempt["status"] = "interrupted" if code == 130 else "failed"
@@ -207,7 +213,7 @@ def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False
     return workflow_scorer.resume_workflow(folder, create_html=create_html, command_runner=command_runner, offline=offline)
 
 
-def main(argv=None):
+def main(argv=None, *, before_scoring=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
     parser.add_argument("--instructions", nargs="+", help="Preset aliases or constants; default: TildeOpen reference template for TildeOpen, otherwise DEFAULT_INSTRUCTIONS")
@@ -216,6 +222,7 @@ def main(argv=None):
     parser.add_argument("--base-url", default="http://127.0.0.1:1234")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "results")
     parser.add_argument("--max-tokens", type=int)
+    parser.add_argument("--generation-settings", help="JSON object of generation parameters; default: the shared screenshot baseline")
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--comet-model", default=comet_runner.DEFAULT_MODEL)
     parser.add_argument("--comet-device", choices=("auto", "cpu", "cuda"), default="cpu", help="COMET evaluation device (default: cpu)")
@@ -233,16 +240,18 @@ def main(argv=None):
         return 0
     if args.resume:
         supplied = argv if argv is not None else sys.argv[1:]
-        forbidden = {"--input", "--instructions", "--model", "--max-tokens", "--output-dir", "--comet-model", "--comet-device", "--comet-batch-size"}
+        forbidden = {"--input", "--instructions", "--model", "--max-tokens", "--generation-settings", "--output-dir", "--comet-model", "--comet-device", "--comet-batch-size"}
         if any(value.split("=", 1)[0] in forbidden for value in supplied):
             parser.error("--resume uses the workflow's saved input, model, instructions and evaluation/generation settings; omit new-experiment options")
         explicit = lambda flag: any(value.split("=", 1)[0] == flag for value in supplied)
         return resume_benchmark(args.resume, base_url=args.base_url if explicit("--base-url") else None,
                                 timeout=args.timeout if explicit("--timeout") else None, retry_completed=args.retry_completed,
-                                offline=True if args.offline else None, create_html=False if args.no_html else None)
+                                offline=True if args.offline else None, create_html=False if args.no_html else None,
+                                before_scoring=before_scoring)
     if args.timeout <= 0 or args.comet_batch_size <= 0 or (args.max_tokens is not None and args.max_tokens <= 0):
         parser.error("Token limits, timeout and batch size must be positive")
     inputs = translation_runner.read_examples(args.input, require_classification=True)
+    profile = generation_settings(args.generation_settings if args.generation_settings is not None else DEFAULT_GENERATION_SETTINGS)
     if any(not row.get("reference", "").strip() for row in inputs):
         parser.error("Every input row needs a Lithuanian reference for COMET scoring")
     model = args.model or translation_runner.loaded_model(args.base_url.rstrip("/"), args.timeout)
@@ -276,7 +285,8 @@ def main(argv=None):
         "model": model, "input_file": str(args.input.resolve()), "input_segments": len(inputs),
         "input_sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
         "prompt_module_sha256": prompt_hash, "max_tokens": args.max_tokens,
-        "temperature": 0, "seed": None if tilde else 42,
+        "temperature": profile.get("temperature", 0), "seed": profile.get("seed", None if tilde else 42),
+        "generation_settings": profile,
         "request_timeout_seconds": args.timeout, "comet_model": args.comet_model,
         "base_url": args.base_url,
         "comet_device_requested": args.comet_device, "comet_batch_size": args.comet_batch_size,
@@ -317,6 +327,8 @@ def main(argv=None):
                               retry_completed=args.retry_completed, command_runner=run_command)
         if hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest() != prompt_hash:
             raise RuntimeError("prompts.py changed during testing; prompt comparisons are inconclusive.")
+        if before_scoring is not None:
+            before_scoring(report, folder)
         try:
             if workflow_scorer.score_workflow(report, folder, offline=args.offline, command_runner=run_command) == 130:
                 raise KeyboardInterrupt

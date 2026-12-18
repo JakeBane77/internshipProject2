@@ -226,13 +226,13 @@ def main(argv=None):
             print(f"{'Reused' if reused else 'Saved'}: {summary_path}")
         return 0
     from score_workflow import workflow_inputs
-    from src.benchmark_runtime import collect_statistics, finalize_reports
+    from src.benchmark_runtime import collect_statistics, discover_workflows, finalize_reports
     path = args.workflow
     if path is None:
-        candidates = sorted((ROOT / "results").glob("tester_*/report.json"))
+        candidates = discover_workflows(ROOT / "results")
         if not candidates:
             raise ValueError("No saved benchmark found; specify --workflow or --input")
-        path = candidates[-1]
+        path = max(candidates, key=lambda candidate: candidate.parent.name)
     folder = (path if path.is_dir() else path.parent).resolve()
     report_path = folder / "report.json"
     original = report_path.read_bytes()

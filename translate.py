@@ -19,7 +19,7 @@ from prompts import (
 )
 from src.csv_io import read_csv
 from src.classification import validate_classifications
-from src.model_settings import save_snapshot
+from src.model_settings import DEFAULT_GENERATION_SETTINGS, configured_request_builder, generation_settings, save_snapshot
 from src.translation_resume import (
     backup_checkpoint, completed, output_lock, read_checkpoint, request_state,
     save_rows, save_state, state_path,
@@ -154,6 +154,7 @@ def main(argv=None, *, tilde_only=False, gemma_only=False):
     parser.add_argument("--resume", action="store_true", help="Resume --output, including a historical input snapshot without classification")
     parser.add_argument("--retry-completed", action="store_true", help="Request completed translations again as well; earlier outputs are backed up")
     parser.add_argument("--max-tokens", type=int, help="Output limit (default: 512; TildeOpen default defined in translate_tildeopen.py)")
+    parser.add_argument("--generation-settings", help="JSON object of explicit generation parameters; {} retains the legacy request profile")
     parser.add_argument("--timeout", type=float, default=300, help="Timeout per HTTP request in seconds")
     parser.add_argument("--gemma-template", type=Path, help="Jinja template for TranslateGemma only; default: templates/gemma_prompt.jinja")
     args = parser.parse_args(argv)
@@ -173,6 +174,10 @@ def main(argv=None, *, tilde_only=False, gemma_only=False):
                      "instruction_variant": previous.get("instruction_variant")}
     if args.instruction is None and saved.get("instruction_variant") in INSTRUCTION_VARIANTS:
         args.instruction = saved["instruction_variant"]
+    if args.generation_settings is None:
+        args.generation_settings = saved.get("generation_settings") if saved else dict(DEFAULT_GENERATION_SETTINGS)
+    if args.generation_settings is not None:
+        args.generation_settings = generation_settings(args.generation_settings)
     if args.max_tokens is None:
         args.max_tokens = saved.get("max_tokens")
     if args.prompt_format == "auto" and saved.get("prompt_format"):
@@ -220,6 +225,8 @@ def main(argv=None, *, tilde_only=False, gemma_only=False):
 
 def run_translations(args, model, prompt_format, request_builder, variant=None):
     """Run either model-specific request builder with the same output schema."""
+    profile = getattr(args, "generation_settings", None)
+    request_builder = configured_request_builder(request_builder, profile)
     resuming = bool(getattr(args, "resume", False) or (args.output and args.output.exists()))
     examples = read_examples(args.input, require_classification=not resuming)
     base_url = args.base_url.rstrip("/")
@@ -242,7 +249,7 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
     fields = OUTPUT_FIELDS if "classification" in examples[0] else [field for field in OUTPUT_FIELDS if field != "classification"]
     endpoint, payload = request_builder(model, examples[0]["source"], prompt_format, args.max_tokens)
     print(f"API endpoint: {base_url}{endpoint}", flush=True)
-    state = request_state(args.input, model, prompt_format, variant, endpoint, payload, template_path=getattr(args, "gemma_template", None))
+    state = request_state(args.input, model, prompt_format, variant, endpoint, payload, template_path=getattr(args, "gemma_template", None), generation_settings=profile)
     retry_completed = getattr(args, "retry_completed", False)
     with output_lock(output):
         rows, repair_tail, has_state = read_checkpoint(output, examples, state, fields)

@@ -26,7 +26,7 @@ def state_path(output):
     return output.with_suffix(".state.json")
 
 
-def request_state(input_path, model, prompt_format, variant, endpoint, payload, *, template_path=None):
+def request_state(input_path, model, prompt_format, variant, endpoint, payload, *, template_path=None, generation_settings=None):
     signature = hashlib.sha256(json.dumps({"endpoint": endpoint, "payload": payload},
                                          ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     state = {"version": 1, "input_sha256": file_hash(input_path), "requested_model": model,
@@ -34,6 +34,8 @@ def request_state(input_path, model, prompt_format, variant, endpoint, payload, 
             "max_tokens": payload.get("max_tokens")}
     if template_path is not None:
         state["template_path"] = str(Path(template_path).resolve())
+    if generation_settings:
+        state["generation_settings"] = dict(generation_settings)
     return state
 
 

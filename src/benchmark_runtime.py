@@ -21,6 +21,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDER = re.compile(r"\{\{[^{}]+\}\}|\{[A-Za-z_]\w*\}|(?<!\w):[A-Za-z_]\w*")
 
 
+def discover_workflows(results_dir, filename="report.json"):
+    """Find standalone runs and the per-job runs inside automation sessions."""
+    paths = set(results_dir.glob(f"tester_*/{filename}"))
+    paths.update(results_dir.glob(f"automated_*/workflows/*/tester_*/{filename}"))
+    return sorted(paths)
+
+
 def run_command(command, log_path):
     """Use the current interpreter, relay progress, and retain child-process logs."""
     started = perf_counter()

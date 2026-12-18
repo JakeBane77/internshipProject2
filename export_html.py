@@ -7,7 +7,7 @@ import math
 import re
 import shutil
 import sys
-from datetime import datetime
+import tempfile
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from src.report_dashboard import (
@@ -134,7 +134,8 @@ SCRIPT = r"""
 
 
 def latest_report():
-    candidates = list((ROOT / "results").glob("tester_*/report.md"))
+    from src.benchmark_runtime import discover_workflows
+    candidates = discover_workflows(ROOT / "results", "report.md")
     if not candidates:
         raise FileNotFoundError("No workflow report found. Run run_benchmark.py or specify --input PATH.")
     return max(candidates, key=lambda path: path.stat().st_mtime_ns)
@@ -280,14 +281,19 @@ def export_report(source, output_folder=None):
     text = source.read_text(encoding="utf-8-sig")
     if not text.strip():
         raise ValueError(f"Markdown report is empty: {source}")
-    output_folder = (output_folder or source.parent / f"html_report_{datetime.now():%Y%m%d_%H%M%S_%f}").expanduser().resolve()
-    if output_folder.exists():
-        raise FileExistsError(f"Choose a new export folder; this one already exists: {output_folder}")
+    if output_folder is not None:
+        output_folder = output_folder.expanduser().resolve()
+        if output_folder.exists():
+            raise FileExistsError(f"Choose a new export folder; this one already exists: {output_folder}")
     # Check the rendering dependency before creating an export folder.
     from importlib.util import find_spec
     if find_spec("markdown_it") is None:
         raise RuntimeError("Install markdown-it-py with .\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt")
-    output_folder.mkdir(parents=True, exist_ok=False)
+    if output_folder is None:
+        # The workflow is already timestamped. Keep exports short enough for nested Windows paths.
+        output_folder = Path(tempfile.mkdtemp(prefix="html_report_", dir=source.parent))
+    else:
+        output_folder.mkdir(parents=True, exist_ok=False)
     copier = ArtifactCopier(source.parent, output_folder)
     column_explanations = {}
     metadata = {}

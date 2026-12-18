@@ -2,11 +2,14 @@
 
 import csv
 import hashlib
+import io
 import json
 import tempfile
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 import compare_models as comparison
 
@@ -72,6 +75,24 @@ class CrossComparisonTests(unittest.TestCase):
         path = folder / "report.json"
         path.write_text(json.dumps(report), encoding="utf-8")
         return path, report
+
+    def test_default_cli_output_is_written_under_results(self):
+        path, _ = self.workflow("tester_a", "A", [.5, .6, .7])
+        with patch.object(comparison, "ROOT", self.root), redirect_stdout(io.StringIO()):
+            self.assertEqual(comparison.main(["--input", str(path)]), 0)
+        reports = list((self.root / "results").glob("comparison_*/report.html"))
+        self.assertEqual(len(reports), 1)
+        self.assertTrue(reports[0].with_name("comparison.json").is_file())
+
+    def test_different_sampling_profiles_cannot_share_comparison_groups_or_heatmaps(self):
+        first = self.workflow("tester_a", "A", [.5, .6, .7])
+        second = self.workflow("tester_b", "B", [.4, .5, .6])
+        first[1]["generation_settings"] = {"top_k": 20, "top_p": .85}
+        second[1]["generation_settings"] = {"top_k": 40, "top_p": .85}
+        report = comparison.build_comparison([first, second])
+        self.assertEqual(len(report["groups"]), 2)
+        self.assertEqual(len(report["heatmap_groups"]), 2)
+        self.assertEqual({group["generation_settings"]["top_k"] for group in report["heatmap_groups"]}, {20, 40})
 
     def test_quality_ranks_use_shared_ids_and_keep_zero_scores(self):
         first = self.workflow("tester_a", "A", [.99, .5, None])
@@ -175,7 +196,7 @@ class CrossComparisonTests(unittest.TestCase):
         self.assertEqual(heatmap["metrics"]["comet"]["values"][a["id"]], .5)
         self.assertEqual(heatmap["metrics"]["comet"]["values"][b["id"]], .6)
         self.assertIsNone(heatmap["metrics"]["comet"]["values"][c["id"]])
-        destination = comparison.write_comparison(result, self.root / "crossCompare")
+        destination = comparison.write_comparison(result, self.root / "results")
         with (destination.parent / "prompt_summary.csv").open(encoding="utf-8-sig", newline="") as stream:
             rows = [row for row in csv.DictReader(stream) if row["classification"] == "combined"]
         self.assertEqual([row["quality_rank"] for row in rows], ["2", "1", ""])
@@ -238,7 +259,7 @@ class CrossComparisonTests(unittest.TestCase):
         first = self.workflow("tester_a", model, [.5, .6, .7])
         before = first[0].read_bytes()
         result = comparison.build_comparison([first])
-        destination = comparison.write_comparison(result, self.root / "crossCompare")
+        destination = comparison.write_comparison(result, self.root / "results")
         document = destination.read_text(encoding="utf-8")
         self.assertNotIn(model, document)
         self.assertIn("\\u003c/script\\u003e", document)
@@ -257,7 +278,7 @@ class CrossComparisonTests(unittest.TestCase):
         second = self.workflow("tester_b", "B", [.5, .6, .7], prompt="Second <script>alert('example')</script> instruction")
         result = comparison.build_comparison([first, second])
         self.assertEqual(len(result["groups"]), 2)
-        destination = comparison.write_comparison(result, self.root / "crossCompare")
+        destination = comparison.write_comparison(result, self.root / "results")
         catalog = PromptCatalogParser()
         catalog.feed(destination.read_text(encoding="utf-8"))
         self.assertEqual(set(catalog.hashes), {entry["instruction_sha256"] for entry in result["entries"]})
@@ -270,7 +291,7 @@ class CrossComparisonTests(unittest.TestCase):
         second = self.workflow("tester_b", "B", [.5, .6, .7])
         second[1]["runs"][0]["instruction_variant"] = "alternative_alias"
         result = comparison.build_comparison([first, second])
-        destination = comparison.write_comparison(result, self.root / "crossCompare")
+        destination = comparison.write_comparison(result, self.root / "results")
         catalog = PromptCatalogParser()
         catalog.feed(destination.read_text(encoding="utf-8"))
         self.assertEqual(len(catalog.hashes), 1)

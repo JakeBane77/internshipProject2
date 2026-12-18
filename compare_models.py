@@ -16,6 +16,7 @@ from urllib.parse import quote
 from src.comparison_report import render_comparison
 from src.comparison_heatmaps import build_heatmaps
 from src.classification import REPORT_SCOPES, classification_of, subset_segments
+from src.benchmark_runtime import discover_workflows
 from translate import read_examples
 from run_benchmark import collect_statistics
 
@@ -54,7 +55,7 @@ def select_reports(results_dir, requested=None, all_runs=False):
         requested = [path.expanduser() for path in requested]
         paths = [path / "report.json" if path.is_dir() else path for path in requested]
     else:
-        paths = list(results_dir.glob("tester_*/report.json"))
+        paths = discover_workflows(results_dir)
     paths = sorted({path.expanduser().resolve() for path in paths})
     if not paths:
         raise ValueError("No run_benchmark reports found. Use --input PATH ... or --results-dir DIR.")
@@ -255,6 +256,7 @@ def build_comparison(reports):
                 if summary.get("comet_model") != comet_model:
                     raise ValueError(f"COMET checkpoint name mismatch in {path}")
             settings = {key: report.get(key) for key in ("max_tokens", "temperature", "seed")}
+            settings["generation_settings"] = report.get("generation_settings") or None
             identity = {"dataset": dataset, "instruction": run["instruction_variant"],
                         "instruction_sha256": prompt_hash, "comet_model": comet_model, **settings}
             group_key = json.dumps(identity, sort_keys=True)
@@ -405,7 +407,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, nargs="+", help="Workflow folders or report.json files; default: latest workflow per model")
     parser.add_argument("--results-dir", type=Path, default=ROOT / "results")
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "crossCompare", help="Parent folder for a new timestamped comparison")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "results", help="Parent folder for a new timestamped comparison (default: results/)")
     parser.add_argument("--all-runs", action="store_true", help="Include historical workflows during automatic discovery")
     args = parser.parse_args(argv)
     reports = select_reports(args.results_dir, args.input, args.all_runs)

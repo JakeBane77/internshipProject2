@@ -13,7 +13,7 @@ from time import perf_counter
 import score_translations as comet_runner
 from src.csv_io import read_csv
 from src.benchmark_reports import save_checkpoint
-from src.benchmark_runtime import aligned_results, collect_statistics, finalize_reports, finite_number, run_command
+from src.benchmark_runtime import aligned_results, collect_statistics, discover_workflows, finalize_reports, finite_number, run_command
 from translate import read_examples
 
 
@@ -288,7 +288,7 @@ def main(argv=None):
     if args.batch_size is not None and args.batch_size <= 0:
         parser.error("--batch-size must be positive")
     if args.workflow is None:
-        candidates = list((ROOT / "results").glob("tester_*/report.json"))
+        candidates = discover_workflows(ROOT / "results")
         if not candidates:
             parser.error("No run_benchmark workflow found. Specify --workflow PATH.")
         args.workflow = max(candidates, key=lambda path: path.parent.name)

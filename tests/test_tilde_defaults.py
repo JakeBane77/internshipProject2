@@ -21,8 +21,8 @@ class TildeDefaultTests(fixtures.TranslationResumeFixture):
                 if translate.is_tildeopen_model(self.model):
                     self.assertTrue(url.endswith("/v1/completions"))
                     self.assertNotIn("messages", payload)
-                    self.assertNotIn("seed", payload)
-                    self.assertEqual(payload["max_tokens"], 256)
+                    self.assertEqual(payload["seed"], 42)
+                    self.assertEqual(payload["max_tokens"], 512)
                     self.assertEqual(payload["stop"], ["\n"])
                     return self.response("Translation", model=self.model, completion=True)
                 self.assertTrue(url.endswith("/v1/chat/completions"))

@@ -1,11 +1,59 @@
 """Capture LM Studio metadata and explicit request settings before translation."""
 
 import json
+import math
 from datetime import datetime, timezone
 from http.client import HTTPException
 from urllib.request import urlopen
 
 from src.translation_resume import atomic_text
+
+
+DEFAULT_GENERATION_SETTINGS = {
+    "temperature": 0, "seed": 42, "top_k": 20, "top_p": .85,
+    "min_p": .05, "repeat_penalty": 1.05, "presence_penalty": 0, "frequency_penalty": 0,
+}
+# These are the user's saved GUI defaults. They are declarations, not API overrides.
+INHERITED_LM_STUDIO_DEFAULTS = {
+    "gpu_offload": "all model layers", "cpu_thread_pool_size": 8, "cpu_threads": 8,
+    "unified_kv_cache": True, "keep_model_in_memory": True, "try_mmap": True,
+    "rope_frequency_base": "auto", "rope_frequency_scale": "auto",
+    "reasoning_budget": 0, "context_overflow_policy": "truncateMiddle",
+    "k_cache_quantization": "no override", "v_cache_quantization": "no override",
+    "llama_cpp_arguments_override": False, "structured_output": False,
+}
+INHERITED_SETTINGS_NOTE = "User-declared saved LM Studio defaults. Inherited from the model's saved profile; not applied or verified by this API. GPU layer counts depend on the model."
+
+
+def generation_settings(value):
+    if isinstance(value, str):
+        value = json.loads(value)
+    if not isinstance(value, dict):
+        raise ValueError("Generation settings must be a JSON object")
+    unknown = set(value) - set(DEFAULT_GENERATION_SETTINGS)
+    if unknown:
+        raise ValueError(f"Unsupported generation settings: {sorted(unknown)}")
+    for key, number in value.items():
+        if type(number) not in (int, float) or not math.isfinite(number):
+            raise ValueError(f"{key} must be a finite number")
+        if key in ("seed", "top_k") and (type(number) is not int or number < (1 if key == "top_k" else 0)):
+            raise ValueError(f"{key} must be a {'positive' if key == 'top_k' else 'nonnegative'} integer")
+        if key in ("top_p", "min_p") and not 0 <= number <= 1:
+            raise ValueError(f"{key} must be between 0 and 1")
+        if key in ("temperature", "repeat_penalty") and number < 0:
+            raise ValueError(f"{key} must be nonnegative")
+        if key in ("presence_penalty", "frequency_penalty") and not -2 <= number <= 2:
+            raise ValueError(f"{key} must be between -2 and 2")
+    return dict(value)
+
+
+def configured_request_builder(builder, settings):
+    """Keep legacy builders intact; explicit profiles are frozen with new requests."""
+    settings = generation_settings(settings) if settings is not None else {}
+    def request(*args):
+        endpoint, payload = builder(*args)
+        return endpoint, {**payload, **settings}
+    return request
 
 
 SETTINGS_NOTE = (
@@ -68,7 +116,8 @@ def fetch_metadata(base_url, model, timeout):
             else:
                 warnings.append("Selected model is not reported as loaded; configuration is unavailable before auto-loading.")
             return {"status": "captured" if config else "partial", "endpoint": endpoint,
-                    "model": record, "selected_instance": instance, "load_settings": config, "warnings": warnings}
+                    "model": record, "selected_instance": instance, "load_settings": config, "warnings": warnings,
+                    "inherited_defaults": dict(INHERITED_LM_STUDIO_DEFAULTS), "inherited_defaults_note": INHERITED_SETTINGS_NOTE}
         except (OSError, HTTPException, ValueError, TypeError, AttributeError) as error:
             warnings.append(f"{endpoint}: {error}")
     return {"status": "unavailable", "endpoint": None, "model": {}, "selected_instance": None,
@@ -124,6 +173,9 @@ def settings_rows(snapshot):
     rows.extend([("Loaded instance", "Instance ID", instance.get("id")),
                  ("Loaded instance", "Engine", instance.get("engine"))])
     rows.extend(("Load configuration", key, value) for key, value in server.get("load_settings", {}).items())
+    if server.get("inherited_defaults"):
+        rows.append(("Saved GUI defaults (declared)", "Status", server.get("inherited_defaults_note")))
+        rows.extend(("Saved GUI defaults (declared)", key, value) for key, value in server["inherited_defaults"].items())
     rows.extend([("Request", "Endpoint", snapshot.get("request", {}).get("endpoint")),
                  ("Request", "Prompt format", snapshot.get("prompt_format")),
                  ("Request", "Instruction", snapshot.get("instruction_variant")),

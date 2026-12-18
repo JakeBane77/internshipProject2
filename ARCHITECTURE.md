@@ -1,6 +1,6 @@
 # Project architecture
 
-This project compares open models translating English into Lithuanian. LM Studio generates translations; Python scores them against reference translations and produces reports. Run a separate benchmark for each translation model, then compare the saved workflows.
+This project compares open models translating English into Lithuanian. LM Studio generates translations; Python scores them against reference translations and produces reports. Run a separate benchmark for each translation model, then compare the saved workflows, or use `automated_benchmark.py` to run a configured model/dataset matrix.
 
 ![Project architecture: inputs, translation, scoring, reports and recovery](docs/architecture.svg)
 
@@ -30,9 +30,13 @@ One workflow uses one selected translation model. For example, 300 inputs and fi
 3. **Run COMET.** `score_workflow.py:score_workflow()` validates saved translations and reuses matching COMET outputs. It invokes `score_translations.py` in a child process for files that still need scores. The child loads a local COMET checkpoint through PyTorch and scores source/prediction/reference triples.
 4. **Run SacreBLEU.** `score_sacrebleu.py:score_workflow()` runs directly in the benchmark process. It saves per-ID BLEU and chrF++ diagnostics and corpus scores, or reuses valid existing outputs. It needs no model weights.
 5. **Produce reports.** Shared runtime code joins results by input ID and calculates completion, timing, score coverage, category scores, and placeholder/HTML preservation for Normal, Injection and Combined. `src/benchmark_reports.py` writes JSON, CSV and Markdown. `export_html.py` creates the portable HTML report and copies linked artifacts. Both HTML report types use `src/report_dashboard.py` for model navigation, classification tabs, four metric panels, summary cards and per-ID translation review; detailed tables/charts remain expandable.
-6. **Compare experiments separately.** `compare_models.py` reads saved workflows and creates a new report under `crossCompare/`. It recalculates shared-ID lexical corpus scores, but does not rerun translation or COMET inference.
+6. **Compare experiments separately.** `compare_models.py` reads saved workflows and creates a new comparison folder under `results/` by default. Automated sessions create the comparison folder inside their own output folder. Comparison recalculates shared-ID lexical corpus scores, but does not rerun translation or COMET inference.
 
 The normal scoring order is **COMET, then SacreBLEU, then reporting**. A COMET scoring failure can still leave usable lexical scores and a partial report. Ctrl+C stops the workflow; completed artifacts are retained for recovery.
+
+`automated_benchmark.py` adds an outer loop without duplicating translation or scoring logic. It snapshots configured datasets once, uses `model_manager.py` to load each model with explicit load settings, calls `run_benchmark.main()`, and supplies its `before_scoring` callback to unload the model before COMET starts. Session progress and model lifecycle responses are saved in `automation.json` and `model_management/`. After the jobs finish, it passes their explicit report paths to the comparison workflow, retaining every dataset and repeated run. Resume validates frozen inputs/prompts, skips completed jobs, retries unfinished translations, and recovers scoring without reloading models when translations and unloading already completed.
+
+New runs freeze the shared generation profile (temperature 0, seed 42, top-k 20, top-p 0.85, min-p 0.05, repeat penalty 1.05) and default to 512 output tokens for every model. `src/model_settings.py` validates/applies explicit profiles and labels user-declared GUI defaults separately from observed values. API-exposed load settings include physical batch 128, parallelism 1, checkpoints 32 and speculative decoding off. Unsupported settings such as GPU layer placement, CPU threads and reasoning budget remain inherited GUI declarations. Legacy resumes keep their original request profile; comparison cohorts also require matching explicit sampling profiles.
 
 ## What reaches the translation model
 
@@ -67,6 +71,9 @@ Use the project's virtual environment explicitly from PowerShell. A folder argum
 
 | Goal | Command |
 | --- | --- |
+| Automatically load, benchmark and compare configured models/datasets | `.\.venv\Scripts\python.exe automated_benchmark.py` |
+| Resume the full automated session | `.\.venv\Scripts\python.exe automated_benchmark.py --resume results/YOUR_AUTOMATION` |
+| Inspect downloaded/loaded models and their settings | `.\.venv\Scripts\python.exe model_manager.py list` |
 | Generate translations, score them and create reports | `.\.venv\Scripts\python.exe run_benchmark.py` |
 | Translate a CSV without scoring | `.\.venv\Scripts\python.exe translate.py --input data/sample.csv` |
 | Resume translations, then scoring and reports | `.\.venv\Scripts\python.exe run_benchmark.py --resume results/YOUR_WORKFLOW` |
@@ -76,7 +83,7 @@ Use the project's virtual environment explicitly from PowerShell. A folder argum
 | Compare saved workflows | `.\.venv\Scripts\python.exe compare_models.py` |
 | Export an existing Markdown report again | `.\.venv\Scripts\python.exe export_html.py --input results/YOUR_WORKFLOW/report.md` |
 
-Without an explicit workflow, scoring recovery selects the latest `results/tester_*/report.json`. The comparator defaults to the latest workflow **per model**. It supports explicit selections and historical workflows through CLI options documented in [README.md](README.md).
+Without an explicit workflow, scoring recovery discovers standalone `results/tester_*/report.json` and nested automation job reports. The comparator defaults to the latest workflow **per model**, including automated jobs. HTML export also discovers both layouts. The automation's own comparison explicitly selects all reports from its session, so it retains multiple datasets per model. CLI options are documented in [README.md](README.md).
 
 `score_translations.py` is the lower-level COMET CSV scorer. `score_sacrebleu.py --input PATH` is the corresponding standalone lexical scorer. These CSV modes write scoring artifacts; workflow recovery also updates the surrounding reports.
 
@@ -119,6 +126,8 @@ The names are easy to confuse: **`score_workflow.py:score_workflow()` handles th
 | [`src/benchmark_runtime.py`](src/benchmark_runtime.py) | Child-process execution/logging, alignment, statistics and report finalization. |
 | [`src/translation_resume.py`](src/translation_resume.py) | Durable translation checkpoints, request-state validation, output locks, backups and recovery of a truncated tail. |
 | [`src/model_settings.py`](src/model_settings.py) | Read-only native LM Studio metadata capture, explicit request parameters, atomic settings histories and shared report formatting. Uses native v1 with v0 fallback; records unavailable metadata without blocking translation. |
+| [`model_manager.py`](model_manager.py) | Native v1 model listing, load-setting validation, load/unload/readiness checks, observed settings and lifecycle receipts. No Python inference SDK is needed. |
+| [`automated_benchmark.py`](automated_benchmark.py) | Editable model/dataset/prompt configuration, session input snapshots/progress, model lifecycle around existing benchmark workflows, recovery and session-specific comparison. |
 | [`src/benchmark_reports.py`](src/benchmark_reports.py) | Report schema, column explanations, progress JSON and final Markdown/CSV rendering. |
 | [`export_html.py`](export_html.py) | Markdown-to-HTML export, benchmark charts and portable artifact copying. |
 | [`compare_models.py`](compare_models.py) | Workflow selection, model/prompt grouping, shared-ID comparisons, ranks and comparison data exports. |
@@ -152,8 +161,14 @@ results/tester_<timestamp>/
   report.json                        Workflow progress, settings and per-ID statistics
   summary.csv                        One statistics row per instruction run and classification scope
   report.md                          Human-readable results and column guide
-  html_report_<timestamp>/           HTML report and copied assets
-crossCompare/comparison_<timestamp>/
+  html_report_<unique-id>/           HTML report and copied assets; short names avoid Windows path-length failures
+results/automated_<timestamp>/
+  automation.json                   Frozen configuration, jobs, lifecycle events, progress and comparison path
+  inputs/                            One frozen input CSV per configured dataset
+  model_management/                  Observed load settings and API receipts per model-load attempt
+  workflows/NNN/tester_<timestamp>/   Each job's usual benchmark folder, including its reports and recoverable artifacts
+  comparison_<timestamp>/            This session's portable comparison, with the files listed below
+results/comparison_<timestamp>/      Default standalone comparison output
   report.html                        Model and prompt comparison views
   summary.csv                        Model comparison statistics and ranks
   prompt_summary.csv                 Prompt comparison statistics and ranks

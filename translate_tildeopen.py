@@ -5,7 +5,7 @@ import sys
 from prompts import TILDEOPEN_PROMPT_TEMPLATE
 
 
-DEFAULT_MAX_TOKENS = 256
+DEFAULT_MAX_TOKENS = 512
 
 
 def build_request(model, source, prompt_format, max_tokens):
