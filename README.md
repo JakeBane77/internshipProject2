@@ -22,6 +22,8 @@ Load one language model in LM Studio and start its local server at `http://127.0
 
 The default workflow uses the **45 rows** in `data/sample.csv` and runs five instructions sequentially: `injection_resistant`, `strict_json`, `contrastive`, `lithuanian_guard`, and `final_check`. That makes 225 independent translation requests. The stage order is **translation → COMET → SacreBLEU BLEU/chrF++ → reports**. It creates Markdown, CSV, JSON, and a portable HTML report under a new `results/tester_<timestamp>/` folder. Open the printed `report.html` path in a browser. Lexical scoring still runs if COMET fails. After a stop or crash, use `run_benchmark.py --resume WORKFLOW` to finish translations and scoring; the scoring-only recovery commands below leave translations unchanged.
 
+When the loaded model is **TildeOpen**, omitting `--instructions` automatically selects its single `TILDEOPEN_PROMPT_TEMPLATE` run instead of the five presets. Other models keep the configured `DEFAULT_INSTRUCTIONS` sequence.
+
 The first COMET run may download checkpoint, encoder, and tokenizer files. Evaluation then runs locally in Python; translation text is not sent to a remote scoring API. The workflow reuses the selected LM Studio model; load the next model yourself before starting its comparison run.
 
 ## Configure a workflow
@@ -38,7 +40,7 @@ Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `run_benchmark.p
 | Option | Behavior / default |
 | --- | --- |
 | `--input` | Dataset CSV; `data/sample.csv`. |
-| `--instructions NAME ...` | Ordered instruction sequence; the five presets listed above. |
+| `--instructions NAME ...` | Ordered instruction sequence; defaults to TildeOpen's reference template for TildeOpen, otherwise the five configured presets above. |
 | `--model` | LM Studio model ID; otherwise selects the single loaded language or vision-language model. |
 | `--base-url` | Server root; `http://127.0.0.1:1234`, without `/v1`. |
 | `--max-tokens` | Output token limit; currently 512 for non-Tilde models and 256 for TildeOpen. TildeOpen's default is defined in `translate_tildeopen.py`. |
@@ -152,9 +154,12 @@ If keeping thinking enabled, try `--max-tokens 1024` initially and check for `fi
 
 ### TildeOpen
 
-TildeOpen requires its dedicated reference completion template:
+TildeOpen uses its dedicated reference completion template. The benchmark selects it automatically when TildeOpen is loaded and `--instructions` is omitted:
 
 ```powershell
+.\.venv\Scripts\python.exe run_benchmark.py --model tildeai_tildeopen-30b
+
+# Explicit selection is also supported:
 .\.venv\Scripts\python.exe run_benchmark.py --model tildeai_tildeopen-30b --instructions TILDEOPEN_PROMPT_TEMPLATE
 ```
 

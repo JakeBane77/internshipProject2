@@ -208,7 +208,7 @@ def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
-    parser.add_argument("--instructions", nargs="+", default=list(DEFAULT_INSTRUCTIONS), help="Preset aliases or constant names, in execution order; repetitions are allowed")
+    parser.add_argument("--instructions", nargs="+", help="Preset aliases or constants; default: TildeOpen reference template for TildeOpen, otherwise DEFAULT_INSTRUCTIONS")
     parser.add_argument("--list-instructions", action="store_true")
     parser.add_argument("--model", help="LM Studio model ID; defaults to the single loaded model")
     parser.add_argument("--base-url", default="http://127.0.0.1:1234")
@@ -240,14 +240,17 @@ def main(argv=None):
                                 offline=True if args.offline else None, create_html=False if args.no_html else None)
     if args.timeout <= 0 or args.comet_batch_size <= 0 or (args.max_tokens is not None and args.max_tokens <= 0):
         parser.error("Token limits, timeout and batch size must be positive")
-    selections = [(name, *resolve_instruction(name)) for name in args.instructions]
     inputs = translation_runner.read_examples(args.input, require_classification=True)
     if any(not row.get("reference", "").strip() for row in inputs):
         parser.error("Every input row needs a Lithuanian reference for COMET scoring")
     model = args.model or translation_runner.loaded_model(args.base_url.rstrip("/"), args.timeout)
     tilde = translation_runner.is_tildeopen_model(model)
+    selected_instructions = args.instructions if args.instructions is not None else (["TILDEOPEN_PROMPT_TEMPLATE"] if tilde else list(DEFAULT_INSTRUCTIONS))
+    selections = [(name, *resolve_instruction(name)) for name in selected_instructions]
+    if tilde and args.instructions is None:
+        print("TildeOpen detected: automatically selecting TILDEOPEN_PROMPT_TEMPLATE.", flush=True)
     if any((variant == "tildeopen_reference") != tilde for _, variant, _ in selections):
-        parser.error("TildeOpen requires --instructions TILDEOPEN_PROMPT_TEMPLATE; instruction presets require a non-Tilde model")
+        parser.error("TildeOpen requires TILDEOPEN_PROMPT_TEMPLATE; other instruction presets require a non-Tilde model. Omit --instructions for automatic selection.")
     if args.max_tokens is None:
         if tilde:
             from translate_tildeopen import DEFAULT_MAX_TOKENS

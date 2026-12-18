@@ -24,6 +24,8 @@ One workflow uses one selected translation model. For example, 300 inputs and fi
 ## What happens during a benchmark
 
 1. **Prepare the experiment.** `run_benchmark.py` validates the dataset, resolves the model and instruction choices, creates a workflow folder, and copies the input to `input.csv`. It records hashes of the snapshot and prompts, plus generation and scoring settings.
+
+   Without `--instructions`, TildeOpen automatically gets its single reference template; other models get the configured `DEFAULT_INSTRUCTIONS` sequence. Explicit incompatible model/instruction combinations are rejected before creating a workflow.
 2. **Generate translations.** It starts `translate.py` as a child process for each selected instruction. Each CSV row becomes one HTTP request to the local LM Studio server. Regular Gemma uses chat; only TranslateGemma uses the Jinja completion builder in `translate_gemma.py`. TildeOpen uses its reference builder. Responses, errors and request times are checkpointed atomically to `translations/`, with an adjacent request-state file. Recovery skips completed IDs and instruction runs by default.
 3. **Run COMET.** `score_workflow.py:score_workflow()` validates saved translations and reuses matching COMET outputs. It invokes `score_translations.py` in a child process for files that still need scores. The child loads a local COMET checkpoint through PyTorch and scores source/prediction/reference triples.
 4. **Run SacreBLEU.** `score_sacrebleu.py:score_workflow()` runs directly in the benchmark process. It saves per-ID BLEU and chrF++ diagnostics and corpus scores, or reuses valid existing outputs. It needs no model weights.
