@@ -10,6 +10,10 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from src.report_dashboard import (
+    STYLE as REVIEW_STYLE, SCRIPT as REVIEW_SCRIPT, benchmark_review_data,
+    dashboard, header as review_header, json_data,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -328,6 +332,20 @@ def export_report(source, output_folder=None):
 </body>
 </html>
 """
+    review_data = benchmark_review_data(metadata, source.parent)
+    if review_data is not None:
+        document = f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>{html.escape(str(metadata['model']))} · Translation benchmark</title><style>{STYLE}\n{REVIEW_STYLE}</style></head>
+<body class="review-page">{review_header()}<main class="review-shell">
+{dashboard('benchmark-data')}
+<nav class="downloads" aria-label="Download source data">{''.join(downloads)}</nav>
+<details class="review-technical" id="detailed-statistics"><summary>Detailed statistics, model settings and artifacts</summary>
+<aside aria-label="Report sections"><strong>Report sections</strong>{navigation}</aside>
+<div class="toolbar"><input id="table-search" class="search" type="search" placeholder="Filter detailed tables by instruction, category or ID" aria-label="Filter report tables"><span id="row-count" aria-live="polite"></span><button id="print-report" type="button">Print / Save PDF</button></div>
+<article id="report-content">{benchmark_charts(metadata)}{body}</article></details>
+<footer>English → Lithuanian · Values come from the saved benchmark. Corpus BLEU/chrF++ are not percentages of correct translations. Open detailed statistics for P95, coverage, settings snapshots and artifact links.</footer>
+</main><script id="benchmark-data" type="application/json">{json_data(review_data)}</script><script>{SCRIPT}</script><script>{REVIEW_SCRIPT}</script></body></html>'''
     destination = output_folder / "report.html"
     destination.write_text(document, encoding="utf-8")
     return destination, len(copier.copied), sorted(copier.unavailable)

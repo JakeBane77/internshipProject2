@@ -136,6 +136,7 @@ def collect_statistics(run, inputs, folder):
         prediction = row.get("prediction", "") if row else ""
         segment = {
             "id": identifier, "category": original.get("category", "") or "uncategorized",
+            "source": original["source"],
             "classification": classification_of(original), "result_present": row is not None,
             "model": row.get("model", run["model"]) if row else run["model"],
             "elapsed_seconds": elapsed, "successful": successful, "translation_error": error,

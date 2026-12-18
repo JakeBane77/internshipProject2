@@ -7,6 +7,7 @@ from export_html import STYLE
 from src.benchmark_reports import COLUMN_EXPLANATIONS
 from src.classification import REPORT_SCOPES
 from src.model_settings import SETTINGS_NOTE, settings_rows, setting_value
+from src.report_dashboard import STYLE as REVIEW_STYLE, SCRIPT as REVIEW_SCRIPT, dashboard, header as review_header
 
 
 EXPLANATIONS = {
@@ -177,23 +178,20 @@ def render_comparison(report):
 .controls label{{display:inline-flex;align-items:center;gap:6px;margin:5px 16px 5px 0}}select,input[type=search]{{font:inherit;padding:8px;max-width:100%}}
 .charts{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}}.chart-card{{margin:0}}.chart-card h2{{font-size:18px}}.timing-chart{{grid-column:1/-1}}
 .chart svg{{width:100%;height:auto;min-height:180px}}.chart text{{font-family:Segoe UI,Arial,sans-serif;fill:var(--ink)}}
-.heatmap-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:18px 0 32px}}.heatmap-card{{min-width:0;background:white;border:1px solid var(--line);border-radius:12px;padding:20px}}.heatmap-card h3{{margin-top:0}}.heatmap{{min-width:620px;width:100%;border-collapse:separate;border-spacing:3px}}.heatmap th,.heatmap td{{text-align:center;padding:12px 9px;border:0}}.heatmap th:first-child{{text-align:left;min-width:160px;max-width:230px;overflow-wrap:anywhere;position:sticky;left:0;background:white;z-index:1}}.heatmap th[scope=col]{{font-size:13px;white-space:normal;max-width:150px}}.heatmap td{{border-radius:5px;font-variant-numeric:tabular-nums}}.heatmap td[data-best]{{font-weight:750;outline:2px solid #17243a;outline-offset:-2px}}.heatmap .unavailable{{background:#edf0f4;color:#607086}}.heatmap-legend{{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:12px 0;font-size:13px}}.heatmap-legend i{{height:12px;flex:1;background:linear-gradient(to right,#f2f7f7,#006453);border-radius:6px}}.heatmap-card details{{font-size:13px}}.heatmap-card code{{overflow-wrap:anywhere;white-space:normal}}
 th button{{background:transparent;border:0;text-align:left;font:inherit;font-weight:600;cursor:pointer;color:inherit}}[hidden]{{display:none!important}}
 .legend span{{display:inline-block;margin:4px 18px 4px 0}}.legend i{{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px}}
 dt{{font-weight:600}}dd{{margin-bottom:10px}}.notice{{border-left:4px solid #d99024}}td:last-child a{{white-space:nowrap}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}}
-@media(max-width:1250px){{.charts{{grid-template-columns:repeat(2,minmax(0,1fr))}}.heatmap-grid{{grid-template-columns:1fr}}}}@media(max-width:900px){{.charts{{grid-template-columns:1fr}}}}@media print{{.controls,.toolbar{{display:none}}.chart-card,.heatmap-card{{break-inside:avoid}}}}
-</style></head><body><main class="page"><header class="topbar"><div><div class="eyebrow">TRANSLATION BENCHMARK</div><h1>Model and prompt comparison</h1></div>
-<nav class="downloads"><a href="summary.csv" download>Model summary CSV</a><a href="prompt_summary.csv" download>Prompt summary CSV</a><a href="heatmaps.csv" download>Heatmap CSV</a><a href="segments.csv" download>Per-ID CSV</a><a href="comparison.json" download>Detailed JSON</a></nav></header>
+@media(max-width:1250px){{.charts{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}@media(max-width:900px){{.charts{{grid-template-columns:1fr}}}}@media print{{.controls,.toolbar{{display:none}}.chart-card{{break-inside:avoid}}}}
+</style><style>{REVIEW_STYLE}</style></head><body class="review-page">{review_header()}<main class="page review-shell">
+{dashboard('comparison-data')}
+<nav class="downloads" aria-label="Download comparison data">
+<a href="summary.csv" download>Model summary CSV</a><a href="prompt_summary.csv" download>Prompt summary CSV</a><a href="heatmaps.csv" download>Heatmap CSV</a><a href="segments.csv" download>Per-ID CSV</a><a href="comparison.json" download>Detailed JSON</a></nav>
 <p>{len(models)} models · {len(report['sources'])} saved workflows · {len(report['entries'])} instruction runs. Generated {escape(report['created_at_utc'])}.</p>
 {model_settings_catalog(report)}
+<details class="review-technical" id="detailed-statistics"><summary>Detailed comparisons, statistics and diagnostics</summary>
 <div class="controls"><label>Source classification <select id="classification-scope"><option value="normal">Normal</option><option value="injection">Injection</option><option value="combined" selected>Combined</option></select></label><p id="classification-details"></p>
 <p>Classification labels the source text being translated, independently of the instruction preset. This selection updates scores, common IDs, rankings, heatmaps, charts and tables. Empty subsets remain unavailable. Historical unlabeled rows appear only in Combined. Combined scores are recalculated from segments, not averaged from class scores.</p></div>
 <p>Compare different models using the same prompt, or different prompts using the same model. Groups require matching input IDs/text/references, COMET checkpoint, output limit, temperature and seed. Charts and rankings compare the selected group only. Model runtime, quantization and warm-up can still affect timing; these reports do not establish statistical significance.</p>
-<section id="model-prompt-heatmaps"><h2>Model × prompt heatmaps</h2>
-<p>Rows are models; columns are prompt definitions. These matrices show every selected model and prompt in a compatible experiment cohort. Each quality metric uses its own common IDs across all scored entries in the full matrix. Entries without scores do not contribute to the intersection. BLEU and chrF++ are recomputed corpus scores. Average request time uses common successful IDs with measured times, in seconds; it excludes scoring time.</p>
-<label id="heatmap-cohort-label">Heatmap experiment <select id="heatmap-group-choice"></select></label><p id="heatmap-details"></p>
-<p>Darker means better: higher quality or lower request time. Each map has its own scale. Outlined bold cells are the best available value within that model row, including exact ties; this does not establish significance. Hover or focus a cell for its source entry and full score. Repeated model/prompt runs appear on numbered model rows, without averaging. A dash means unavailable.</p>
-<div class="heatmap-grid"><section class="heatmap-card" id="heatmap-comet"></section><section class="heatmap-card" id="heatmap-chrfpp"></section><section class="heatmap-card" id="heatmap-bleu"></section><section class="heatmap-card" id="heatmap-execution_time"></section></div></section>
 <h2>Detailed comparisons</h2><p>The controls below filter the detailed charts and tables. Heatmaps retain the full experiment cohort above.</p>
 <div class="controls"><label>Comparison type <select id="comparison-type"><option value="models" {'' if default_prompt_view else 'selected'}>Models with the same prompt</option><option value="prompts" {'selected' if default_prompt_view else ''} {'' if report['prompt_groups'] else 'disabled'}>Prompts on the same model</option></select></label>
 <label>Comparison group <select id="group-choice"></select></label><p id="group-details"></p>
@@ -202,9 +200,9 @@ dt{{font-weight:600}}dd{{margin-bottom:10px}}.notice{{border-left:4px solid #d99
 <details class="notice" {'open' if notices else ''}><summary>Workflow notes ({len(report['notices'])})</summary><ul>{notices or '<li>No workflow warnings.</li>'}</ul></details>
 <div class="charts">{chart_cards}</div><div class="toolbar"><input id="table-search" type="search" placeholder="Search tables by model, ID, category or status" aria-label="Search tables"><button id="print-report" type="button">Print / Save PDF</button></div>
 <article>{tables}<details><summary>All prompt definitions ({len(prompt_catalog)})</summary><p>Every unique instruction from the selected workflows is listed here, across all comparison groups. Chart, model, prompt and classification filters do not hide definitions. Identical instruction text is listed once with its aliases; different text versions have different hashes.</p><div id="prompt-definitions">{prompt_definitions}</div></details>
-<details><summary>Column guide</summary><dl>{definitions}</dl></details></article>
+<details><summary>Column guide</summary><dl>{definitions}</dl></details></article></details>
 <footer>Source reports, snapshots, translations, scores and logs are copied under assets/. Scores are not accuracy percentages. No translation or COMET inference was run to create this comparison.</footer></main>
-<script id="comparison-data" type="application/json">{data}</script><script>{SCRIPT}</script></body></html>'''
+<script id="comparison-data" type="application/json">{data}</script><script>{SCRIPT}</script><script>{REVIEW_SCRIPT}</script></body></html>'''
 
 
 SCRIPT = r"""
@@ -227,52 +225,6 @@ SCRIPT = r"""
     {label:'chrF++',aggregate:'Corpus chrF++',suffix:'-chrfpp',field:'common_corpus_chrfpp',segment:'chrfpp_score',ids:'common_sacrebleu_ids'}
   ];
   const fmt = value => valid(value) ? value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '') : 'Unavailable';
-  const entriesById = new Map(data.entries.map(entry => [entry.id, entry]));
-  function htmlNode(tag, text = '') { const result=document.createElement(tag);result.textContent=text;return result; }
-  function drawHeatmaps() {
-    const group=data.heatmap_groups.find(g=>g.id===document.getElementById('heatmap-group-choice').value);
-    if(!group)return;
-    document.getElementById('heatmap-details').textContent=`${group.id} · dataset ${group.dataset.slice(0,8)} · ${group.total_segments} expected IDs · ${group.comet_model} · max tokens ${group.max_tokens} · temperature ${group.temperature} · seed ${group.seed}. Shared sets and color scales use the full cohort.`;
-    for(const [key,metric] of Object.entries(group.metrics)) {
-      const card=document.getElementById('heatmap-'+key);card.replaceChildren(htmlNode('h3',metric.label));
-      card.append(htmlNode('p',`${metric.common_ids.length} shared IDs across ${metric.eligible_entries} entries with measurements. ${metric.higher_is_better ? 'Higher' : 'Lower'} is better.`));
-      if(metric.warning)card.append(htmlNode('p',metric.warning));
-      const values=Object.values(metric.values).filter(valid),minimum=Math.min(...values),maximum=Math.max(...values);
-      if(values.length){const legend=htmlNode('div');legend.className='heatmap-legend';legend.append(htmlNode('span',fmt(metric.higher_is_better ? minimum : maximum)),htmlNode('i'),htmlNode('span',fmt(metric.higher_is_better ? maximum : minimum)));card.append(legend);}
-      const table=htmlNode('table');table.className='heatmap';table.setAttribute('aria-label',`${metric.label} by model and prompt`);
-      const head=table.createTHead(),header=head.insertRow(),modelHeader=htmlNode('th','Model');modelHeader.scope='col';header.append(modelHeader);
-      for(const prompt of group.prompts){const sameAlias=group.prompts.filter(p=>p.label===prompt.label).length>1;const cell=htmlNode('th',prompt.label.replace(/_/g,' ')+(sameAlias ? ` [${prompt.sha256.slice(0,8)}]` : ''));cell.scope='col';cell.title=`${prompt.label} [${prompt.sha256.slice(0,8)}]\n${prompt.text}`;header.append(cell);}
-      const body=table.createTBody();
-      for(const row of group.rows){
-        const tr=body.insertRow(),heading=htmlNode('th',row.label);heading.scope='row';tr.append(heading);
-        const rowValues=Object.values(row.cells).map(id=>metric.values[id]).filter(valid);
-        const best=rowValues.length ? (metric.higher_is_better ? Math.max(...rowValues) : Math.min(...rowValues)) : null;
-        for(const prompt of group.prompts){
-          const entryId=row.cells[prompt.sha256],entry=entriesById.get(entryId),value=metric.values[entryId],cell=tr.insertCell();cell.tabIndex=0;
-          const origin=entry ? `${entry.id} · ${entry.model} · ${entry.instruction_variant} [${entry.instruction_sha256.slice(0,8)}] · ${entry.workflow} · run ${entry.run_number}` : `${row.model} · ${prompt.label}: no selected run`;
-          if(!valid(value)){cell.textContent='—';cell.className='unavailable';cell.title=`${origin}\nUnavailable: no measurement or no common IDs. ${metric.warning}`;}
-          else {
-            let quality=maximum===minimum ? .5 : (value-minimum)/(maximum-minimum);if(!metric.higher_is_better)quality=1-quality;
-            const start=[242,247,247],end=[0,100,83],rgb=start.map((v,i)=>Math.round(v+(end[i]-v)*quality));
-            cell.style.backgroundColor=`rgb(${rgb.join(',')})`;cell.style.color=quality>.6 ? '#fff' : '#17243a';
-            cell.textContent=value.toFixed(key==='comet' ? 4 : key==='execution_time' ? 3 : 2);
-            if(value===best)cell.dataset.best='true';
-            cell.title=`${origin}\n${metric.label}: ${value}; ${metric.common_ids.length}/${group.total_segments} common IDs. ${value===best ? 'Best in this model row.' : ''}`;
-          }
-          cell.setAttribute('aria-label',cell.title);
-        }
-      }
-      const wrap=htmlNode('div');wrap.className='table-wrap';wrap.append(table);card.append(wrap);
-      const details=htmlNode('details');details.append(htmlNode('summary','Common input IDs'),htmlNode('code',metric.common_ids.join(', ')||'None'));card.append(details);
-    }
-  }
-  function configureHeatmaps() {
-    const select=document.getElementById('heatmap-group-choice');
-    select.replaceChildren();
-    for(const group of data.heatmap_groups){const option=htmlNode('option',`${group.id} · dataset ${group.dataset.slice(0,8)} · ${group.comet_model} · max tokens ${group.max_tokens}`);option.value=group.id;select.append(option);}
-    document.getElementById('heatmap-cohort-label').hidden=data.heatmap_groups.length<2;
-    drawHeatmaps();
-  }
   const ns = 'http://www.w3.org/2000/svg';
   function node(tag, attributes = {}, text = null) {
     const result = document.createElementNS(ns, tag);
@@ -393,13 +345,12 @@ SCRIPT = r"""
     configureGroup();
   }
   document.getElementById('comparison-type').addEventListener('change',configureView);
-  document.getElementById('heatmap-group-choice').addEventListener('change',drawHeatmaps);
   function configureClassification() {
     const scope=document.getElementById('classification-scope').value;
     data=scope==='combined' ? report : report.classification_views[scope];
     const sizes=[...new Set(data.entries.map(entry=>entry.statistics.total_segments))];
     document.getElementById('classification-details').textContent=`${scope[0].toUpperCase()+scope.slice(1)}: ${sizes.length===1 ? sizes[0]+' expected source IDs per run' : 'input counts vary by dataset; see each heatmap cohort'}. Dataset classification does not change the prompt sent to the model.`;
-    configureHeatmaps();configureView();
+    configureView();
   }
   document.getElementById('classification-scope').addEventListener('change',configureClassification);
   document.getElementById('group-choice').addEventListener('change',configureGroup);
