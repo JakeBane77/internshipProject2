@@ -8,6 +8,11 @@ from src.classification import REPORT_SCOPES, classification_of, scope_statistic
 
 
 STATISTIC_DEFINITIONS = {
+    "api_attempts": ("API attempts (history)", "Started API calls across saved attempts, including previous invocations and interrupted starts. Unavailable for historical runs without an attempt journal."),
+    "automatic_retries": ("Automatic retries", "Additional API calls actually started by the bounded retry policy; manual reruns start separate requests."),
+    "retry_wait_seconds": ("Retry wait (s)", "Recorded backoff waiting across request history, separate from API call duration. Current CSV request elapsed time includes its retries and waiting."),
+    "api_request_seconds": ("API call time (s)", "Sum of observed API attempt durations across request history, excluding backoff. Hard-terminated calls without a finish event have unknown duration."),
+    "unfinished_api_attempts": ("Unfinished API attempts", "Journal starts with no finish event, for example after forced process termination."),
     "classification": ("Classification", "Dataset row type: normal or injection. Combined includes both, plus any unclassified historical rows. This labels the source text, not the instruction preset."),
     "run_number": ("Run", "Execution order of this instruction test. Repeated instructions are separate numbered runs."),
     "instruction_variant": ("Instruction", "The instruction preset used to build the model's translation prompt."),
@@ -163,6 +168,8 @@ def save_reports(report, folder):
                       f"[Translations]({run['translation_csv']}) · [Test log]({run['test_log']})", ""])
         if run.get("translation_state") and (folder / run["translation_state"]).is_file():
             lines.extend([f"[Translation resume settings]({run['translation_state']})", ""])
+        if run.get("request_attempts_file"):
+            lines.extend([f"[API request attempt history]({run['request_attempts_file']})", ""])
         if run.get("prompt_template"):
             lines.extend([f"[Gemma Jinja template]({run['prompt_template']})", ""])
         if run.get("scored_csv"):

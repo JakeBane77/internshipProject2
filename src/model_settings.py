@@ -133,7 +133,7 @@ def read_settings(path):
     return data
 
 
-def save_snapshot(output, base_url, model, timeout, prompt_format, variant, endpoint, payload, *, pending_ids=None):
+def save_snapshot(output, base_url, model, timeout, prompt_format, variant, endpoint, payload, *, pending_ids=None, retry_settings=None):
     """Append an observation atomically; the caller holds the translation output lock."""
     path = settings_path(output)
     data = read_settings(path) if path.exists() else {"version": 1, "snapshots": []}
@@ -142,6 +142,7 @@ def save_snapshot(output, base_url, model, timeout, prompt_format, variant, endp
         "base_url": base_url, "prompt_format": prompt_format, "instruction_variant": variant,
         "request_timeout_seconds": timeout,
         "pending_ids": list(pending_ids or []),
+        "retry_policy": retry_settings,
         "request": {"endpoint": endpoint, "parameters": {key: value for key, value in payload.items()
                                                           if key not in ("prompt", "messages", "input")}},
         "server": fetch_metadata(base_url, model, timeout), "note": SETTINGS_NOTE,
@@ -181,6 +182,7 @@ def settings_rows(snapshot):
                  ("Request", "Instruction", snapshot.get("instruction_variant")),
                  ("Request", "HTTP timeout (s)", snapshot.get("request_timeout_seconds"))])
     rows.extend(("Request parameter", key, value) for key, value in snapshot.get("request", {}).get("parameters", {}).items())
+    rows.extend(("Retry policy", key, value) for key, value in (snapshot.get("retry_policy") or {}).items())
     for warning in server.get("warnings", []):
         rows.append(("Capture", "Notice", warning))
     return rows

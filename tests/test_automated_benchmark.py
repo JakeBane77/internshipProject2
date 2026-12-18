@@ -74,7 +74,7 @@ class AutomatedBenchmarkTests(fixtures.TranslationResumeFixture):
         self.assertEqual(self.start("--datasets", str(self.source), str(second)), 0)
         manifest = self.manifest()
         self.assertEqual(len(manifest["jobs"]), 4)
-        self.assertEqual([event[1] for event in self.api.trace if event[0] == "load"], [automation.MODELS[0]["model"]]*2 + [automation.MODELS[1]["model"]]*2)
+        self.assertEqual([event[1] for event in self.api.trace if event[0] == "load"], ["qwen/qwen3-4b-2507", "eurollm-9b-instruct@q5_k_m"])
         self.assertEqual(self.api.loaded(), [])
         self.assertEqual(self.requests, 24)
         self.assertTrue(Path(manifest["comparison_report"]).is_file())
@@ -143,7 +143,7 @@ class AutomatedBenchmarkTests(fixtures.TranslationResumeFixture):
         self.assertIn("cleanup_error", self.manifest()["jobs"][0])
 
     def test_unavailable_second_model_is_rejected_before_first_model_is_loaded(self):
-        self.api.records = [record for record in self.api.records if record["key"] != automation.MODELS[1]["model"]]
+        self.api.records = [record for record in self.api.records if record["key"] != "eurollm-9b-instruct@q5_k_m"]
         self.assertEqual(self.start(), 1)
         self.assertEqual(self.api.trace, [])
         self.assertEqual(self.manifest()["status"], "failed")
@@ -162,3 +162,57 @@ class AutomatedBenchmarkTests(fixtures.TranslationResumeFixture):
         with patch.object(model_manager.ModelManager, "list_models", side_effect=AssertionError("No server in dry run")):
             self.assertEqual(automation.main(["--dry-run", "--datasets", str(self.source), "--output-dir", str(self.root / "dry")]), 0)
         self.assertFalse((self.root / "dry").exists())
+
+    def config_file(self, **overrides):
+        document = json.loads(automation.DEFAULT_CONFIG.read_text(encoding="utf-8"))
+        document.update({"datasets": [self.source.name], **overrides})
+        path = self.root / "experiment.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return path
+
+    def test_json_paths_overrides_and_frozen_source_config(self):
+        config = self.config_file(models=["qwen/qwen3-4b-2507"], instructions=["strict_json"],
+                                  load_settings={"context_length": 1024}, generation_settings={"top_p": .7})
+        self.assertEqual(self.start("--config", str(config), "--instructions", "final_check"), 0)
+        manifest = self.manifest()
+        job = manifest["jobs"][0]
+        self.assertEqual(len(manifest["jobs"]), 1)
+        self.assertEqual(job["instructions"], ["final_check"])
+        self.assertEqual(job["load_settings"]["context_length"], 1024)
+        self.assertEqual(job["generation_settings"]["top_p"], .7)
+        self.assertEqual((self.folder / "experiment_config.json").read_bytes(), config.read_bytes())
+        config.unlink()
+        with patch.object(model_manager.ModelManager, "list_models", side_effect=AssertionError("No model server")):
+            self.assertEqual(self.resume(), 0)
+
+    def test_config_relative_dataset_and_cli_precedence_without_loading(self):
+        config = self.config_file(instructions=["strict_json"])
+        with patch.object(model_manager.ModelManager, "list_models", side_effect=AssertionError("No server in dry run")):
+            self.assertEqual(automation.main(["--config", str(config), "--dry-run"]), 0)
+        config.write_text('{"models":[],"datasets":[],"unknown":1}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            automation.main(["--config", str(config), "--dry-run"])
+
+    def test_interrupted_multi_dataset_batch_reloads_once_and_skips_saved_rows(self):
+        second = self.root / "second.csv"
+        self.write(second, [{**row, "source": "Second " + row["source"]} for row in self.inputs])
+        self.interrupt_at = 8  # First dataset has 6 translations; second saves one before interruption.
+        self.assertEqual(self.start("--datasets", str(self.source), str(second)), 130)
+        before = self.manifest()
+        self.assertEqual(sum(event[0] == "load" for event in self.api.trace), 1)
+        first_workflow = self.folder / before["jobs"][0]["workflow"]
+        first_csv = first_workflow.parent / "translations/01_strict_json.csv"
+        saved = self.rows(first_csv)
+        self.interrupt_at = None
+        self.assertEqual(self.resume(), 0)
+        self.assertEqual(self.rows(first_csv), saved)
+        self.assertEqual(self.requests, 25)  # 24 retained outputs plus the interrupted request.
+        self.assertEqual(sum(event[0] == "load" for event in self.api.trace), 3)  # Initial, resumed A, then B.
+
+    def test_invalid_json_server_address_is_rejected_before_creating_session(self):
+        for value in (None, 1234, "localhost:1234", "http://localhost:bad", "http://localhost:1234/?debug=1"):
+            with self.subTest(value=value):
+                config = self.config_file(base_url=value)
+                with self.assertRaises(ValueError):
+                    automation.main(["--config", str(config), "--output-dir", str(self.root / "invalid")])
+                self.assertFalse((self.root / "invalid").exists())

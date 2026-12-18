@@ -34,23 +34,28 @@ Start the LM Studio local server. The configured models must already be download
 .\.venv\Scripts\python.exe automated_benchmark.py
 ```
 
-Edit the configuration near the top of `automated_benchmark.py`:
+Edit [benchmark_config.json](benchmark_config.json), or select a separate experiment with `--config PATH.json`. No Python changes are needed:
 
-- `MODELS`: model keys and per-model `load_settings`; defaults are **Qwen3 4B 2507 Q8_0** (`qwen/qwen3-4b-2507`) and **EuroLLM 9B Q5_K_M** (`eurollm-9b-instruct@q5_k_m`).
-- `DATASETS`: input CSV paths (currently configured as `data/movieTest.csv`); change this list or pass `--datasets`.
-- `INSTRUCTIONS`: prompt constants/aliases; defaults to the five standard benchmark presets. They run sequentially within every model/dataset job.
-- `GENERATION_SETTINGS`: explicit per-request sampling settings, shared across models. Defaults: temperature **0**, seed **42**, top-k **20**, top-p **0.85**, min-p **0.05**, repeat penalty **1.05**, and neutral presence/frequency penalties **0**.
-- `BENCHMARK_SETTINGS`: output limit (512), HTTP timeout, COMET checkpoint/device/batch size, offline scoring and HTML generation. COMET defaults to **CPU**.
-- `BASE_URL`, `UNLOAD_EXISTING_MODELS` and `CONTINUE_ON_ERROR`: server address, loading policy and whether to continue after a failed job.
+- `models`: downloaded model keys, as strings or objects with per-model overrides. Defaults are **Qwen3 4B 2507 Q8_0** (`qwen/qwen3-4b-2507`) and **EuroLLM 9B Q5_K_M** (`eurollm-9b-instruct@q5_k_m`).
+- `datasets`: input CSV paths, currently `["data/movieTest.csv"]`.
+- `instructions`: prompt aliases/constants, defaulting to the five standard presets. They run sequentially within each model/dataset workflow.
+- `load_settings` and `generation_settings`: shared model-loading and request settings. Generation defaults are temperature **0**, seed **42**, top-k **20**, top-p **0.85**, min-p **0.05**, repeat penalty **1.05**, and presence/frequency penalties **0**.
+- `benchmark`: output limit (**512**), timeout, COMET checkpoint/device/batch size, offline scoring and HTML generation. COMET defaults to **CPU**.
+- `retry_policy`: automatic retries for temporary translation API failures; defaults to two retries with bounded exponential backoff. See **Automatic API retries** below.
+- `base_url`, `unload_existing_models` and `continue_on_error`: server address, loading policy and whether to continue after a failed job.
 
-Each model/dataset combination is a separate benchmark. Request count is models × dataset rows × selected prompts; for example, two models on the 45-row `sample.csv` with five prompts produce **450 requests**. The sequence is **validate/snapshot → load model → translate all prompts → unload model → COMET → SacreBLEU → reports**. After the jobs finish, `compare_models.py` builds one comparison from this session's explicit workflow paths, preserving every dataset and repeated run. Models are unloaded before scoring, including GPU COMET, and cleanup is attempted after errors or Ctrl+C. A failed unload prevents scoring and the next model load.
+JSON dataset paths and local COMET `.ckpt` paths resolve relative to the JSON file. CLI dataset paths resolve relative to the working directory. Settings merge in this order: built-in defaults, shared JSON settings, per-model settings, then available CLI overrides. Unknown configuration keys are rejected; `--dry-run` prints the resolved configuration without contacting the server or creating output.
+
+Each model/dataset combination remains a separate recoverable workflow. Jobs with the same model key and load settings share one load: **load model, translate every selected dataset and prompt, unload model, then score and report each workflow**. The next model loads after those scoring steps. Two models across two datasets therefore require two loads rather than four. COMET still runs per workflow. Cleanup is attempted after errors or Ctrl+C; a failed unload prevents scoring and the next model load.
+
+The planned translation request count is models times dataset rows times selected prompts; two models on the 45-row `sample.csv` with five prompts produce **450 requests**, plus any retries. After all jobs finish, `compare_models.py` builds a comparison from this session's explicit workflow paths, preserving every dataset and repeated run.
 
 By default, loading unloads existing language-model instances to make room, then loads the selected model with its requested configuration. Embedding models are retained. The final translation model is also unloaded. `--keep-other-models` retains unrelated language models; the selected model is still reloaded to apply its load settings. The installed model keys and requested contexts are checked before the first load.
 
 Overrides and a small first-N-row test:
 
 ```powershell
-.\.venv\Scripts\python.exe automated_benchmark.py --dry-run
+.\.venv\Scripts\python.exe automated_benchmark.py --config benchmark_config.json --dry-run
 .\.venv\Scripts\python.exe automated_benchmark.py --limit-rows 2 --instructions injection_resistant strict_json --offline
 .\.venv\Scripts\python.exe automated_benchmark.py --models qwen/qwen3-4b-2507 eurollm-9b-instruct@q5_k_m --datasets data/sample.csv data/test_set.csv --instructions final_check --context-length 2048
 .\.venv\Scripts\python.exe automated_benchmark.py --resume results/automated_YOUR_SESSION
@@ -58,13 +63,24 @@ Overrides and a small first-N-row test:
 
 `--dry-run` validates local data/prompt configuration and prints it without creating files or contacting LM Studio. `--limit-rows N` uses the first N rows of each dataset. `--offline` requires cached COMET files. Other options include `--max-tokens`, `--comet-model`, `--comet-device`, `--comet-batch-size`, `--timeout`, `--base-url`, `--no-html`, `--fail-fast` and `--output-dir`.
 
-Per-model dictionaries may override `instructions`, `max_tokens`, and individual `generation_settings` values. Sampling overrides merge with `GENERATION_SETTINGS`. Set `instructions` and `max_tokens` to `None` for TildeOpen to use its automatic reference template and the shared **512-token** default. Explicit CLI `--instructions`/`--max-tokens` override the per-model values. Load settings merge with `model_manager.DEFAULT_LOAD_SETTINGS`: context **2,048**, evaluation batch **512**, physical batch **128**, parallel predictions **1**, context checkpoints **32**, Flash Attention and KV-cache GPU offload enabled, on-demand loading **auto**, empty reasoning-budget message, and speculative decoding off.
+Per-model objects may override `load_settings`, `generation_settings`, `instructions` and `max_tokens`. For example, a mixed-model experiment can include:
+
+```json
+{
+  "model": "YOUR_TILDEOPEN_MODEL_KEY",
+  "instructions": null,
+  "max_tokens": 512,
+  "load_settings": {"context_length": 2048}
+}
+```
+
+`instructions: null` selects the model's automatic defaults, including TildeOpen's single reference template. Use JSON `null`, `true` and `false`. Load defaults are context **2,048**, evaluation batch **512**, physical batch **128**, parallel predictions **1**, context checkpoints **32**, Flash Attention and KV-cache GPU offload enabled, on-demand loading **auto**, empty reasoning-budget message, and speculative decoding off.
 
 Some settings in the supplied LM Studio screenshots are not exposed as load/request overrides by the APIs used here. GPU offload of all model layers, CPU thread pool/prediction threads **8**, unified KV cache, keep-in-memory, mmap, automatic RoPE, reasoning budget **0**, middle context truncation, and disabled cache/argument overrides are recorded as **user-declared saved GUI defaults**. They must be present in each model's saved LM Studio profile; the script does not claim to apply or verify them. In particular, a layer count of **48** belongs to the pictured TranslateGemma model; the declared policy is all layers for each model, rather than setting 48 universally. These declarations are shown separately from observed load settings and explicit request parameters in reports.
 
-Session output is under `results/automated_<timestamp>/`: `automation.json` records configuration, attempts, API lifecycle events, workflow paths and the final comparison path; `inputs/` contains frozen datasets; `model_management/` contains observed settings/load receipts; and `workflows/NNN/tester_<timestamp>/` contains the normal recoverable benchmark outputs. Its generated `comparison_<timestamp>/` folder is saved directly inside the same session folder, including when a custom `--output-dir` is used. Resuming an older session also writes new comparisons inside that session's folder. Each benchmark JSON records its automation load/unload audit alongside the existing pre-translation settings snapshots.
+Session output is under `results/automated_<timestamp>/`: `experiment_config.json` preserves the original JSON file; `automation.json` records resolved configuration, translation batches, job attempts, API lifecycle events, workflow paths and the final comparison path; `inputs/` contains frozen datasets; `model_management/` contains observed settings/load receipts; and `workflows/NNN/tester_<timestamp>/` contains the normal recoverable benchmark outputs. Its generated `comparison_<timestamp>/` folder is saved directly inside the same session folder, including when a custom `--output-dir` is used. Resuming an older session also writes new comparisons inside that session's folder. Each benchmark JSON records its automation load/unload audit alongside the existing pre-translation settings snapshots.
 
-Resume uses the saved model/dataset/prompt/scoring configuration and verifies input and prompt hashes. Completed jobs are skipped; incomplete translations reuse their original workflow and finished IDs; scoring-only recovery reuses translations without loading a model. Only `--base-url` and `--timeout` may be overridden with `--resume`. Recovering a job killed before its unload hook checks/releases its selected model before scoring. The session returns 0 when all jobs and comparison complete, 1 for partial/failing work, or 130 for interruption. Normal comparison, scoring-recovery and HTML-export discovery also find these nested automated workflows.
+Resume uses the saved model/dataset/prompt/scoring/retry configuration, ignores the current experiment JSON, and verifies input and prompt hashes. Completed jobs are skipped; incomplete translations reuse their original workflow and finished IDs; scoring-only recovery reuses translations without loading a model. Only `--base-url` and `--timeout` may be overridden with `--resume`. Recovering a job killed before its batch unload checks/releases its selected model before scoring. The session returns 0 when all jobs and comparison complete, 1 for partial/failing work, or 130 for interruption. Normal comparison, scoring-recovery and HTML-export discovery also find these nested automated workflows.
 
 ### Model management by itself
 
@@ -106,6 +122,8 @@ Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `run_benchmark.p
 | `--output-dir` | Parent for the new workflow folder; `results/`. |
 | `--no-html` | Generate Markdown, CSV, and JSON without HTML. |
 | `--resume PATH` | Continue an existing workflow folder or report.json; skip completed translations, then score and refresh reports. |
+| `--translate-only` | Save translation checkpoints and stop before scoring/report export; finish later with `score_workflow.py --workflow PATH`. Works with `--resume`. |
+| `--retry-policy JSON` | Override the automatic API retry policy for a new workflow. Saved policies are reused on resume. |
 | `--retry-completed` | Regenerate completed translations as well, keeping backups. Default recovery skips them. |
 
 Translation is sequential: one source per request, or 300 requests per instruction on the full dataset. COMET batch size controls scoring only. A longer instruction does not require increasing batch size. LM Studio controls model loading, GPU offload, context length, precision, and quantization.
@@ -310,6 +328,26 @@ Before retrying existing rows or repairing a tail, the prior CSV/state is copied
 
 Older standalone CSVs without a state file can resume after validating their saved row metadata. Their original token limit and full prompt text were not recorded in the CSV, so supply the original settings; current settings are recorded for subsequent resumes. Benchmark recovery additionally checks the saved report. Historical rows without classification keep their original schema and remain combined-only in reports. An interrupted HTTP request whose result was never saved will be requested again.
 
+## Automatic API retries
+
+New translation workflows and standalone runs retry temporary connection failures and HTTP **408, 429, 500, 502, 503 and 504** responses. The default policy permits **two retries after the first attempt**. Backoff starts at one second, doubles after each failure, and is capped at ten seconds. A server `Retry-After` delay is also capped. Each request attempt has the configured HTTP timeout. Permanent HTTP errors, empty translations, truncated output and other model-output validation failures are recorded without automatic retries. Model loading/unloading is not automatically retried.
+
+Configure this in the experiment JSON:
+
+```json
+"retry_policy": {
+  "max_retries": 2,
+  "backoff_seconds": 1.0,
+  "max_backoff_seconds": 10.0
+}
+```
+
+Set `max_retries` to `0` to disable retries. Accepted ranges are 0-10 retries and a maximum backoff of 60 seconds. Standalone `translate.py` and new `run_benchmark.py` workflows also accept `--retry-policy '{"max_retries":0}'`. Resume retains the saved policy; historical workflows without one keep automatic retries disabled.
+
+An adjacent `*.request_attempts.jsonl` journal records each call's start, finish, error and backoff, including calls interrupted before a CSV row was saved. Reports and comparison CSVs expose `api_attempts`, `automatic_retries`, `retry_wait_seconds`, `api_request_seconds` and `unfinished_api_attempts`, with column explanations. These counters cover the saved attempt history, including manual recovery; `automatic_retries` counts only additional calls within an automatic retry sequence. Missing historical journals leave these measurements unavailable.
+
+The translation CSV schema is unchanged. Its `elapsed_seconds` and request-time statistics include all attempts and backoff for the currently retained response. Historical attempts remain in the journal and history counters; they are not added again to that response's time. Ctrl+C retains checkpoints and journal events for recovery.
+
 ## Results and statistics
 
 Each workflow folder contains:
@@ -319,6 +357,7 @@ input.csv                         Exact input snapshot used by every instruction
 translations/NN_<instruction>.csv Per-ID translation results
 translations/NN_<instruction>.state.json Saved request settings for translation recovery
 translations/NN_<instruction>.model_settings.json Pre-translation model/load/request settings history
+translations/NN_<instruction>.request_attempts.jsonl API attempts, errors and backoff history
 translations/translation_backups/       Earlier CSV/state files when retrying saved output
 templates/gemma_prompt.jinja       Frozen TranslateGemma template, when the workflow uses it
 comet/scoring_<timestamp>/        Scored CSVs and summaries for each scoring attempt
@@ -330,7 +369,7 @@ report.md                         Final comparison, category tables, and column 
 html_report_<unique-id>/          HTML report with portable assets/; short unique names support nested Windows paths
 ```
 
-Translation CSV columns are `id,classification,category,model,prompt_format,instruction_variant,source,reference,prediction,finish_reason,elapsed_seconds,error`. Network failures, empty outputs, and unfinished generations are recorded per row; the runner continues to later IDs. Request time includes HTTP/server queueing, prompt processing, and generation.
+Translation CSV columns are `id,classification,category,model,prompt_format,instruction_variant,source,reference,prediction,finish_reason,elapsed_seconds,error`. Network failures, empty outputs, and unfinished generations are recorded per row; the runner continues to later IDs. Request time includes HTTP/server queueing, prompt processing, generation, automatic retries and their backoff.
 
 Benchmark reports show **Normal**, **Injection**, then **Combined** results, with independent quality, timing, coverage, minimum COMET/IDs, common-set scores and category statistics. HTML includes separate lexical quality charts for each scope that has scores. `summary.csv` contains three rows per instruction run with a `classification` column; the combined statistics remain at `runs[].statistics` in JSON, with separate subsets under `runs[].statistics.by_classification.normal` and `.injection`. `classification_common_sets` records each scope's shared COMET and lexical IDs.
 
@@ -344,7 +383,7 @@ COMET scores each usable translation once, then aggregates scores by class. BLEU
 
 Existing workflow snapshots and score artifacts are preserved. Recovery/comparison can still read older CSVs without `classification`; these rows are marked `unclassified` internally and contribute to **Combined only**. They are never silently treated as normal. New labeled datasets do not relabel past experiments: run a new benchmark with the new schema to obtain classified results. Classification is included in alignment and comparison dataset fingerprints, so differently labeled datasets cannot be ranked as the same experiment.
 
-JSON checkpoints are saved before and after instruction runs. Markdown and summary CSV are rendered during finalization, followed by one HTML export. Partial, failed, and interrupted workflows also receive final reports when finalization can write to disk. A nonzero exit code indicates an incomplete workflow; completed artifacts are retained. The final JSON records HTML export status/path, and downloadable JSON/Markdown in the HTML package are refreshed. Export or asset-copy failures are recorded in the root reports and make an otherwise completed workflow partial.
+JSON checkpoints are saved before and after instruction runs. Markdown and summary CSV are rendered during finalization, followed by one HTML export. Partial, failed, and interrupted workflows also receive final reports when finalization can write to disk. `--translate-only` saves JSON/translation checkpoints; final reports are produced by later scoring recovery. A nonzero exit code indicates an incomplete workflow; completed artifacts are retained. The final JSON records HTML export status/path, and downloadable JSON/Markdown in the HTML package are refreshed. Export or asset-copy failures are recorded in the root reports and make an otherwise completed workflow partial.
 
 Every expected ID appears in the final JSON, including missing or failed translations. Segment records include source, reference and prediction text for translation review. Unavailable times/scores are null; scored CSVs use blank score cells for excluded rows. They are never replaced with an invented zero.
 
@@ -544,7 +583,9 @@ If model detection fails, load exactly one language model or pass its LM Studio 
 | File | Purpose |
 | --- | --- |
 | `run_benchmark.py` | Run or resume translation instruction variants, COMET, BLEU/chrF++ scoring, and reports. |
-| `automated_benchmark.py` | Configure and run/resume a model × dataset matrix, unload before scoring, then compare the session's results. |
+| `automated_benchmark.py` | Read experiment JSON, run/resume translations grouped by model/load settings, unload before scoring, then compare results. |
+| `benchmark_config.json` | Default experiment models, datasets, prompts, settings, retry policy and scoring options. |
+| `src/api_retries.py` | Bounded transient API retries, durable attempt journal and history statistics. |
 | `model_manager.py` | Inspect settings and load/unload downloaded LM Studio models through the native v1 API. |
 | `translate.py` | Translate a dataset through LM Studio. |
 | `translate_gemma.py` | TranslateGemma-only Jinja completion request builder and direct translation command. |
@@ -565,4 +606,4 @@ Standalone workflows keep the `results/tester_<timestamp>/` format. Automation s
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-The suite covers malformed CSVs, network recovery, complete HTML attributes, export-copy failures, preset formatting, progress checkpoints, workflow/scoring/report integration, interrupted COMET/SacreBLEU recovery and cache validation, corpus-versus-sentence metrics, and cross-model/prompt alignment/ranking/export. It uses deterministic model substitutes, real local SacreBLEU calculations, and temporary files; it requires no LM Studio server or COMET weights and does not measure real model quality.
+The suite covers JSON configuration/overrides, model batching and cleanup, bounded transient retries and attempt history, malformed CSVs, network recovery, complete HTML attributes, export-copy failures, preset formatting, progress checkpoints, workflow/scoring/report integration, interrupted COMET/SacreBLEU recovery and cache validation, corpus-versus-sentence metrics, and cross-model/prompt alignment/ranking/export. It uses deterministic model substitutes, real local SacreBLEU calculations, and temporary files; it requires no LM Studio server or COMET weights and does not measure real model quality.

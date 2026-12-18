@@ -34,7 +34,7 @@ One workflow uses one selected translation model. For example, 300 inputs and fi
 
 The normal scoring order is **COMET, then SacreBLEU, then reporting**. A COMET scoring failure can still leave usable lexical scores and a partial report. Ctrl+C stops the workflow; completed artifacts are retained for recovery.
 
-`automated_benchmark.py` adds an outer loop without duplicating translation or scoring logic. It snapshots configured datasets once, uses `model_manager.py` to load each model with explicit load settings, calls `run_benchmark.main()`, and supplies its `before_scoring` callback to unload the model before COMET starts. Session progress and model lifecycle responses are saved in `automation.json` and `model_management/`. After the jobs finish, it passes their explicit report paths to the comparison workflow, retaining every dataset and repeated run. Resume validates frozen inputs/prompts, skips completed jobs, retries unfinished translations, and recovers scoring without reloading models when translations and unloading already completed.
+`automated_benchmark.py` reads `benchmark_config.json` (or `--config PATH.json`), validates the experiment and snapshots datasets plus the original configuration. Jobs sharing a model key and load settings form a translation batch: `model_manager.py` loads once, `run_benchmark.main(... --translate-only)` generates every dataset's selected prompts, then the manager unloads before any scoring. `score_workflow.resume_workflow()` scores and reports each saved workflow, followed by the next model batch. COMET remains a separate process per workflow. Session/batch progress and model lifecycle responses are saved in `automation.json` and `model_management/`; the original JSON is `experiment_config.json`. After the jobs finish, automation passes their explicit report paths to the comparison workflow, retaining every dataset and repeated run. Resume uses frozen configuration, validates inputs/prompts, skips completed translations and recovers scoring without reloading models when translations and unloading already completed.
 
 New runs freeze the shared generation profile (temperature 0, seed 42, top-k 20, top-p 0.85, min-p 0.05, repeat penalty 1.05) and default to 512 output tokens for every model. `src/model_settings.py` validates/applies explicit profiles and labels user-declared GUI defaults separately from observed values. API-exposed load settings include physical batch 128, parallelism 1, checkpoints 32 and speculative decoding off. Unsupported settings such as GPU layer placement, CPU threads and reasoning budget remain inherited GUI declarations. Legacy resumes keep their original request profile; comparison cohorts also require matching explicit sampling profiles.
 
@@ -61,6 +61,8 @@ sequenceDiagram
 
 Regular Gemma, Qwen and EuroLLM use `/v1/chat/completions`: the instruction is a system message and the source is a user message, formatted by LM Studio. Injection-resistant presets encode the source as JSON data. Only TranslateGemma uses the custom Jinja `/v1/completions` path, with the chosen instruction and source rendered locally through `templates/gemma_prompt.jinja`. LM Studio receives the finished `prompt` string and applies no additional template on this endpoint. TildeOpen also uses `/v1/completions`, through its separate reference builder in `translate_tildeopen.py`.
 
+`src/api_retries.py` wraps translation API calls with bounded retries for connection failures and transient HTTP statuses (408, 429, 500, 502, 503, 504). New runs allow two retries with exponential backoff capped at ten seconds; the policy is frozen in workflow/settings snapshots. Valid model responses that fail output checks are not retried automatically. The append-only `*.request_attempts.jsonl` journal records starts, finishes and waits independently of row checkpoints. Per-ID and aggregate history counters retain previous recovery attempts, while each CSV row's elapsed time measures its currently retained response including retries. Model-management mutations are not retried automatically.
+
 New TranslateGemma workflows snapshot the Jinja template under their own `templates/`, record its hash and request format, and use that frozen file for every instruction run and resume. Comparison exports copy the template and validate its hash. Regular Gemma uses chat without this custom template. Saved regular Gemma completion runs and TranslateGemma chat runs require a new workflow rather than mixing formats. Prompt-comparison cohorts keep the request format/template hash constant within a model.
 
 Dataset reference translations and `data/glossary.csv` are not automatically inserted into translation requests. The glossary is supporting project data; automatic terminology enforcement is not part of the current pipeline. TildeOpen's built-in example belongs to its prompt template and is separate from dataset references.
@@ -71,10 +73,11 @@ Use the project's virtual environment explicitly from PowerShell. A folder argum
 
 | Goal | Command |
 | --- | --- |
-| Automatically load, benchmark and compare configured models/datasets | `.\.venv\Scripts\python.exe automated_benchmark.py` |
+| Automatically load, benchmark and compare models/datasets from `benchmark_config.json` | `.\.venv\Scripts\python.exe automated_benchmark.py` |
 | Resume the full automated session | `.\.venv\Scripts\python.exe automated_benchmark.py --resume results/YOUR_AUTOMATION` |
 | Inspect downloaded/loaded models and their settings | `.\.venv\Scripts\python.exe model_manager.py list` |
 | Generate translations, score them and create reports | `.\.venv\Scripts\python.exe run_benchmark.py` |
+| Save a multi-prompt translation phase for later scoring | `.\.venv\Scripts\python.exe run_benchmark.py --translate-only` |
 | Translate a CSV without scoring | `.\.venv\Scripts\python.exe translate.py --input data/sample.csv` |
 | Resume translations, then scoring and reports | `.\.venv\Scripts\python.exe run_benchmark.py --resume results/YOUR_WORKFLOW` |
 | Resume a standalone translation CSV | `.\.venv\Scripts\python.exe translate.py --input data/sample.csv --output results/translations.csv` |
@@ -127,7 +130,9 @@ The names are easy to confuse: **`score_workflow.py:score_workflow()` handles th
 | [`src/translation_resume.py`](src/translation_resume.py) | Durable translation checkpoints, request-state validation, output locks, backups and recovery of a truncated tail. |
 | [`src/model_settings.py`](src/model_settings.py) | Read-only native LM Studio metadata capture, explicit request parameters, atomic settings histories and shared report formatting. Uses native v1 with v0 fallback; records unavailable metadata without blocking translation. |
 | [`model_manager.py`](model_manager.py) | Native v1 model listing, load-setting validation, load/unload/readiness checks, observed settings and lifecycle receipts. No Python inference SDK is needed. |
-| [`automated_benchmark.py`](automated_benchmark.py) | Editable model/dataset/prompt configuration, session input snapshots/progress, model lifecycle around existing benchmark workflows, recovery and session-specific comparison. |
+| [`automated_benchmark.py`](automated_benchmark.py) | JSON experiment validation, session snapshots/progress, translation batches grouped by model/load settings, scoring recovery and session-specific comparison. |
+| [`benchmark_config.json`](benchmark_config.json) | Default experiment models, datasets, prompts, load/request settings, retry policy and scoring options. |
+| [`src/api_retries.py`](src/api_retries.py) | Transient translation API retries, bounded backoff, durable per-call journal and history counters. |
 | [`src/benchmark_reports.py`](src/benchmark_reports.py) | Report schema, column explanations, progress JSON and final Markdown/CSV rendering. |
 | [`export_html.py`](export_html.py) | Markdown-to-HTML export, benchmark charts and portable artifact copying. |
 | [`compare_models.py`](compare_models.py) | Workflow selection, model/prompt grouping, shared-ID comparisons, ranks and comparison data exports. |

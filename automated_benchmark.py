@@ -8,6 +8,7 @@ import sys
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import compare_models
 import prompts
@@ -18,18 +19,12 @@ from model_manager import DEFAULT_BASE_URL, DEFAULT_LOAD_SETTINGS, ModelManager,
 from src.benchmark_reports import save_checkpoint
 from src.model_settings import DEFAULT_GENERATION_SETTINGS, generation_settings
 from src.translation_resume import completed, file_hash, output_lock, read_checkpoint
+from src.api_retries import DEFAULT_RETRY_POLICY, NO_RETRIES, retry_policy
 
 
 ROOT = Path(__file__).resolve().parent
 
-# Edit this configuration, or override it with the command-line options below.
-MODELS = [
-    {"model": "qwen/qwen3-4b-2507", "load_settings": dict(DEFAULT_LOAD_SETTINGS)},
-    {"model": "eurollm-9b-instruct@q5_k_m", "load_settings": dict(DEFAULT_LOAD_SETTINGS)},
-]
-DATASETS = [ROOT / "data" / "movieTest.csv"]
-INSTRUCTIONS = list(run_benchmark.DEFAULT_INSTRUCTIONS)
-GENERATION_SETTINGS = dict(DEFAULT_GENERATION_SETTINGS)
+DEFAULT_CONFIG = ROOT / "benchmark_config.json"
 BENCHMARK_SETTINGS = {
     "max_tokens": 512,
     "timeout": 300,
@@ -39,9 +34,6 @@ BENCHMARK_SETTINGS = {
     "offline": False,
     "html_enabled": True,
 }
-BASE_URL = DEFAULT_BASE_URL
-UNLOAD_EXISTING_MODELS = True
-CONTINUE_ON_ERROR = True
 
 
 def session_path(folder, name):
@@ -51,23 +43,71 @@ def session_path(folder, name):
     return path
 
 
+def load_config(path):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate configuration key: {key}")
+            result[key] = value
+        return result
+    document = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    allowed = {"version", "models", "datasets", "instructions", "load_settings", "generation_settings",
+               "benchmark", "base_url", "unload_existing_models", "continue_on_error", "retry_policy"}
+    if not isinstance(document, dict) or set(document) - allowed:
+        raise ValueError("Config must be a JSON object with supported experiment keys")
+    if type(document.get("version", 1)) is not int or document.get("version", 1) != 1:
+        raise ValueError("Unsupported experiment configuration version")
+    for key in ("models", "datasets"):
+        if not isinstance(document.get(key), list) or not document[key]:
+            raise ValueError(f"Config {key} must be a nonempty list")
+    for key in ("unload_existing_models", "continue_on_error"):
+        if key in document and type(document[key]) is not bool:
+            raise ValueError(f"{key} must be true or false")
+    if not isinstance(document.get("benchmark", {}), dict) or set(document.get("benchmark", {})) - set(BENCHMARK_SETTINGS):
+        raise ValueError("Unknown benchmark configuration option")
+    return document
+
+
 def configuration(args):
-    specs = deepcopy(MODELS)
+    config_path = args.config.expanduser().resolve()
+    document = load_config(config_path)
+    specs = [{"model": spec} if isinstance(spec, str) else deepcopy(spec) for spec in document["models"]]
+    for spec in specs:
+        if (not isinstance(spec, dict) or not isinstance(spec.get("model"), str) or not spec["model"].strip()
+                or set(spec) - {"model", "load_settings", "generation_settings", "instructions", "max_tokens"}):
+            raise ValueError("Models must be keys or objects with model/load_settings/generation_settings/instructions/max_tokens")
     if args.models:
         known = {spec["model"]: spec for spec in specs}
-        specs = [deepcopy(known.get(model, {"model": model, "load_settings": dict(DEFAULT_LOAD_SETTINGS)})) for model in args.models]
-    datasets = [str(Path(path).expanduser().resolve()) for path in (args.datasets or DATASETS)]
-    instructions = list(args.instructions) if args.instructions is not None else deepcopy(INSTRUCTIONS)
-    options = dict(BENCHMARK_SETTINGS)
+        specs = [deepcopy(known.get(model, {"model": model})) for model in args.models]
+    dataset_values = args.datasets or document["datasets"]
+    datasets = []
+    for value in dataset_values:
+        if not isinstance(value, (str, Path)):
+            raise ValueError("Datasets must be CSV paths")
+        path = Path(value).expanduser()
+        datasets.append(str((path if args.datasets or path.is_absolute() else config_path.parent / path).resolve()))
+    instructions = list(args.instructions) if args.instructions is not None else deepcopy(document.get("instructions", list(run_benchmark.DEFAULT_INSTRUCTIONS)))
+    shared_load = validate_settings({**DEFAULT_LOAD_SETTINGS, **document.get("load_settings", {})})
+    shared_generation = generation_settings({**DEFAULT_GENERATION_SETTINGS, **document.get("generation_settings", {})})
+    network_policy = retry_policy(document.get("retry_policy", DEFAULT_RETRY_POLICY))
+    base_url = args.base_url or document.get("base_url", DEFAULT_BASE_URL)
+    if not isinstance(base_url, str):
+        raise ValueError("base_url must be an HTTP or HTTPS URL")
+    address = urlsplit(base_url)
+    if address.scheme not in ("http", "https") or not address.hostname or address.query or address.fragment:
+        raise ValueError("base_url must be an HTTP or HTTPS URL without a query or fragment")
+    address.port  # Validate malformed ports before creating a session or contacting the server.
+    options = {**BENCHMARK_SETTINGS, **document.get("benchmark", {})}
+    if isinstance(options["comet_model"], str) and options["comet_model"].endswith(".ckpt"):
+        options["comet_model"] = str((config_path.parent / options["comet_model"]).resolve())
     for key in ("max_tokens", "timeout", "comet_model", "comet_device", "comet_batch_size", "offline"):
         if getattr(args, key) is not None:
             options[key] = getattr(args, key)
     if args.no_html:
         options["html_enabled"] = False
     for spec in specs:
-        if isinstance(spec, str):
-            raise ValueError("MODELS entries must be dictionaries with a model key and optional load_settings/instructions/max_tokens")
-        spec["load_settings"] = {**DEFAULT_LOAD_SETTINGS, **spec.get("load_settings", {})}
+        spec["load_settings"] = {**shared_load, **spec.get("load_settings", {})}
         if args.context_length is not None:
             spec["load_settings"]["context_length"] = args.context_length
         validate_settings(spec["load_settings"])
@@ -80,7 +120,7 @@ def configuration(args):
                 if (variant == "tildeopen_reference") != translate.is_tildeopen_model(spec["model"]):
                     raise ValueError(f"Instruction {name} is incompatible with {spec['model']}; use a per-model instructions override")
         spec["instructions"] = list(selected) if selected is not None else None
-        spec["generation_settings"] = generation_settings({**GENERATION_SETTINGS, **spec.get("generation_settings", {})})
+        spec["generation_settings"] = generation_settings({**shared_generation, **spec.get("generation_settings", {})})
         spec["max_tokens"] = args.max_tokens if args.max_tokens is not None else spec.get("max_tokens", options["max_tokens"])
         if spec["max_tokens"] is not None and (type(spec["max_tokens"]) is not int or spec["max_tokens"] <= 0):
             raise ValueError("max_tokens must be a positive integer or None for the model default")
@@ -99,15 +139,20 @@ def configuration(args):
         if any(not row["reference"].strip() for row in rows):
             raise ValueError(f"Every row needs a Lithuanian reference: {path}")
     return {"models": specs, "datasets": datasets, "instructions": instructions, "benchmark": options,
-            "base_url": args.base_url or BASE_URL, "limit_rows": args.limit_rows,
-            "unload_existing_models": UNLOAD_EXISTING_MODELS and not args.keep_other_models,
-            "continue_on_error": CONTINUE_ON_ERROR and not args.fail_fast}
+            "base_url": base_url, "limit_rows": args.limit_rows,
+            "retry_policy": network_policy, "config_file": str(config_path), "config_sha256": file_hash(config_path),
+            "unload_existing_models": document.get("unload_existing_models", True) and not args.keep_other_models,
+            "continue_on_error": document.get("continue_on_error", True) and not args.fail_fast}
 
 
 def new_session(config, output_dir):
     folder = output_dir.resolve() / f"automated_{datetime.now():%Y%m%d_%H%M%S_%f}"
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "inputs").mkdir()
+    source_config = Path(config["config_file"])
+    (folder / "experiment_config.json").write_bytes(source_config.read_bytes())
+    if file_hash(folder / "experiment_config.json") != config["config_sha256"]:
+        raise ValueError("Configuration changed while preparing the session")
     datasets = []
     for index, original in enumerate(config["datasets"], 1):
         source = Path(original)
@@ -161,10 +206,10 @@ def translations_complete(path):
     return True
 
 
-def benchmark_arguments(session, folder, job, workflow, *, base_url, timeout):
+def benchmark_arguments(session, folder, job, workflow, *, base_url, timeout, translation_only=False):
     options = session["configuration"]["benchmark"]
     if workflow:
-        return ["--resume", str(workflow), "--base-url", base_url, "--timeout", str(timeout)]
+        return ["--resume", str(workflow), "--base-url", base_url, "--timeout", str(timeout), *(["--translate-only"] if translation_only else [])]
     command = ["--model", job["model"], "--input", str(session_path(folder, job["input"])),
                "--output-dir", str(session_path(folder, job["workflow_parent"])), "--base-url", base_url,
                "--timeout", str(timeout), "--comet-model", options["comet_model"],
@@ -174,6 +219,9 @@ def benchmark_arguments(session, folder, job, workflow, *, base_url, timeout):
     if job["max_tokens"] is not None:
         command.extend(["--max-tokens", str(job["max_tokens"])])
     command.extend(["--generation-settings", json.dumps(job.get("generation_settings") or {})])
+    command.extend(["--retry-policy", json.dumps(session["configuration"].get("retry_policy") or NO_RETRIES)])
+    if translation_only:
+        command.append("--translate-only")
     if options["offline"]:
         command.append("--offline")
     if not options["html_enabled"]:
@@ -227,67 +275,135 @@ def run_session(folder, session, *, base_url=None, timeout=None, manager=None, b
     checkpoint()
     interrupted, cleanup_failed = False, False
     try:
+        batches = {}
         for job in session["jobs"]:
-            workflow = find_workflow(folder, job)
             if job["status"] == "completed":
                 print(f"{job['id']}: completed workflow reused ({job['model']}).", flush=True)
                 continue
-            previous_attempt = job["attempts"][-1] if job["attempts"] else {}
-            attempt = {"started_at_utc": utc_now(), "base_url": base_url, "timeout": timeout}
-            job["attempts"].append(attempt)
-            receipt = None
-            job.pop("error", None)
-            try:
-                job["status"] = "loading"
-                checkpoint()
-                if not workflow or not translations_complete(workflow):
-                    receipt = manager.load(job["model"], job["load_settings"], replace_loaded=config["unload_existing_models"])
-                    receipt_path = folder / "model_management" / f"{job['id']}_{len(job['attempts']):03}.json"
-                    save_json(receipt_path, receipt)
-                    attempt["model_load"] = receipt_path.relative_to(folder).as_posix()
-                elif previous_attempt.get("model_load") and not previous_attempt.get("model_unloaded_before_scoring"):
-                    # A process killed between translation and the unload hook can leave its instance loaded.
-                    manager.pending_model = job["model"]
-
-                def before_scoring(report, workflow_folder):
-                    job["workflow"] = (workflow_folder / "report.json").relative_to(folder).as_posix()
-                    unloaded = manager.cleanup()
-                    attempt["model_unloaded_before_scoring"] = True
-                    report.setdefault("automation_attempts", []).append({"session": str(folder), "job": job["id"],
-                        "model_load": receipt, "unloaded_before_scoring": unloaded, "ready_for_scoring_at_utc": utc_now()})
-                    save_checkpoint(report, workflow_folder)
-                    job["status"] = "scoring"
-                    checkpoint()
-
-                job["status"] = "translating" if receipt else "scoring"
-                checkpoint()
-                print(f"\n{job['id']}/{len(session['jobs'])}: {job['model']} / {job['input']}", flush=True)
-                code = benchmark_runner(benchmark_arguments(session, folder, job, workflow, base_url=base_url, timeout=timeout), before_scoring=before_scoring)
-                attempt["exit_code"] = code
+            key = json.dumps({"model": job["model"], "load_settings": job["load_settings"]}, sort_keys=True)
+            batches.setdefault(key, []).append(job)
+        for jobs in batches.values():
+            batch = {"id": f"B{len(session.setdefault('batches', [])) + 1:03}", "model": jobs[0]["model"],
+                     "jobs": [job["id"] for job in jobs], "started_at_utc": utc_now(), "status": "loading"}
+            session["batches"].append(batch)
+            attempts, previous, needs_translation = {}, {}, {}
+            for job in jobs:
+                previous[job["id"]] = job["attempts"][-1] if job["attempts"] else {}
+                attempt = {"started_at_utc": utc_now(), "base_url": base_url, "timeout": timeout, "batch": batch["id"]}
+                job["attempts"].append(attempt)
+                attempts[job["id"]] = attempt
                 workflow = find_workflow(folder, job)
-                report_status = json.loads(workflow.read_text(encoding="utf-8-sig")).get("status") if workflow else None
-                job["status"] = "completed" if code == 0 and report_status == "completed" else "partial"
-                if code == 130:
-                    raise KeyboardInterrupt
-                if code != 0:
-                    job["error"] = "Benchmark incomplete; inspect its report/logs, then resume this automation session."
+                needs_translation[job["id"]] = not workflow or not translations_complete(workflow)
+                job.pop("error", None)
+                job.pop("cleanup_error", None)
+            receipt, scorable, stop_after_batch = None, [], False
+            try:
+                checkpoint()
+                if any(needs_translation.values()):
+                    receipt = manager.load(jobs[0]["model"], jobs[0]["load_settings"], replace_loaded=config["unload_existing_models"])
+                    receipt_path = folder / "model_management" / f"{batch['id']}.json"
+                    save_json(receipt_path, receipt)
+                    batch["model_load"] = receipt_path.relative_to(folder).as_posix()
+                elif any(item.get("model_load") and not item.get("model_unloaded_before_scoring") for item in previous.values()):
+                    manager.pending_model = jobs[0]["model"]
+                batch["status"] = "translating"
+                checkpoint()
+                for job in jobs:
+                    attempt = attempts[job["id"]]
+                    workflow = find_workflow(folder, job)
+                    if needs_translation[job["id"]]:
+                        job["status"] = "translating"
+                        attempt["model_load"] = batch["model_load"]
+                        checkpoint()
+                        print(f"\n{job['id']}/{len(session['jobs'])}: {job['model']} / {job['input']}", flush=True)
+                        code = benchmark_runner(benchmark_arguments(session, folder, job, workflow, base_url=base_url,
+                                                                   timeout=timeout, translation_only=True))
+                        attempt["translation_exit_code"] = code
+                        workflow = find_workflow(folder, job)
+                        job["status"] = "translated" if code == 0 else "translation_errors"
+                    else:
+                        code = 0
+                        job["status"] = "translated"
+                        attempt["translations_reused"] = True
+                    if workflow:
+                        scorable.append(job)
+                    if code == 130:
+                        interrupted = True
+                        job["status"], attempt["exit_code"] = "interrupted", 130
+                        break
+                    if code and not config["continue_on_error"]:
+                        stop_after_batch = True
+                        break
             except KeyboardInterrupt:
-                job["status"], attempt["exit_code"] = "interrupted", 130
                 interrupted = True
+                batch["status"] = "interrupted"
             except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
-                job["status"], job["error"], attempt["error"] = "failed", str(error), str(error)
-                print(f"{job['id']} failed: {error}", file=sys.stderr, flush=True)
+                batch["error"] = str(error)
+                stop_after_batch = not config["continue_on_error"]
+                for job in jobs:
+                    if job not in scorable:
+                        job["status"], job["error"] = "failed", str(error)
+                        attempts[job["id"]]["error"] = str(error)
+                print(f"Batch {batch['id']} failed: {error}", file=sys.stderr, flush=True)
             finally:
                 try:
-                    manager.cleanup()
+                    unloaded = manager.cleanup()
                 except (OSError, RuntimeError, ValueError) as error:
-                    cleanup_failed = True
-                    job["cleanup_error"] = str(error)
-                    job["status"] = "failed"
-                find_workflow(folder, job)
-                attempt["finished_at_utc"] = utc_now()
+                    cleanup_failed, unloaded = True, []
+                    batch["cleanup_error"] = str(error)
+                    for job in jobs:
+                        job["status"], job["cleanup_error"] = "failed", str(error)
+                for job in jobs:
+                    attempt = attempts[job["id"]]
+                    workflow = find_workflow(folder, job)
+                    if not cleanup_failed:
+                        attempt["model_unloaded_before_scoring"] = True
+                    if workflow:
+                        report = json.loads(workflow.read_text(encoding="utf-8-sig"))
+                        report.setdefault("automation_attempts", []).append({"session": str(folder), "job": job["id"],
+                            "batch": batch["id"], "model_load": receipt if needs_translation[job["id"]] else None,
+                            "unloaded_before_scoring": unloaded, "ready_for_scoring_at_utc": utc_now() if not cleanup_failed else None})
+                        save_checkpoint(report, workflow.parent)
+                    attempt["finished_at_utc"] = utc_now()
+                batch["unloaded_at_utc"] = utc_now() if not cleanup_failed else None
                 checkpoint()
-            if interrupted or cleanup_failed or (job["status"] != "completed" and not config["continue_on_error"]):
+            if interrupted or cleanup_failed:
+                batch["status"] = "interrupted" if interrupted else "failed"
+                batch["finished_at_utc"] = utc_now()
+                checkpoint()
+                break
+            batch["status"] = "scoring"
+            checkpoint()
+            for job in scorable:
+                attempt = attempts[job["id"]]
+                try:
+                    job["status"] = "scoring"
+                    checkpoint()
+                    workflow = find_workflow(folder, job)
+                    code = score_workflow.resume_workflow(workflow, command_runner=run_benchmark.run_command)
+                    attempt["exit_code"] = code
+                    report = json.loads(workflow.read_text(encoding="utf-8-sig"))
+                    job["status"] = "completed" if code == 0 and report.get("status") == "completed" else "partial"
+                    if code == 130:
+                        interrupted = True
+                        job["status"] = "interrupted"
+                    elif code:
+                        job["error"] = "Scoring incomplete; resume the automation session to retry saved outputs."
+                except KeyboardInterrupt:
+                    interrupted = True
+                    job["status"], attempt["exit_code"] = "interrupted", 130
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+                    job["status"], job["error"], attempt["error"] = "failed", str(error), str(error)
+                finally:
+                    attempt["finished_at_utc"] = utc_now()
+                    checkpoint()
+                if interrupted or (job["status"] != "completed" and not config["continue_on_error"]):
+                    stop_after_batch = True
+                    break
+            batch["finished_at_utc"] = utc_now()
+            batch["status"] = "completed" if all(job["status"] == "completed" for job in jobs) else "partial"
+            checkpoint()
+            if stop_after_batch:
                 break
         if interrupted:
             session["status"] = "interrupted"
@@ -318,9 +434,10 @@ def run_session(folder, session, *, base_url=None, timeout=None, manager=None, b
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--models", nargs="+", help="Downloaded model keys; default: MODELS above")
-    parser.add_argument("--datasets", nargs="+", type=Path, help="Input CSVs; default: DATASETS above")
-    parser.add_argument("--instructions", nargs="+", help="Instruction presets; default: INSTRUCTIONS above")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Experiment JSON; relative dataset paths resolve from this file")
+    parser.add_argument("--models", nargs="+", help="Override configured downloaded model keys")
+    parser.add_argument("--datasets", nargs="+", type=Path, help="Override configured input CSVs (relative to working directory)")
+    parser.add_argument("--instructions", nargs="+", help="Override configured instruction presets")
     parser.add_argument("--base-url")
     parser.add_argument("--timeout", type=float)
     parser.add_argument("--context-length", type=int)

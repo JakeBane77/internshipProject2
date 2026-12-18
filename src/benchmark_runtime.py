@@ -103,6 +103,11 @@ def comet_minimum(segments):
 
 def collect_statistics(run, inputs, folder):
     translation_path = folder / run["translation_csv"]
+    from src.api_retries import attempt_statistics, attempts_path
+    journal = attempts_path(translation_path)
+    attempts = attempt_statistics(journal)
+    if journal.is_file():
+        run["request_attempts_file"] = journal.relative_to(folder).as_posix()
     from src.model_settings import read_settings, settings_path
     metadata_path = settings_path(translation_path)
     if metadata_path.is_file():
@@ -143,6 +148,7 @@ def collect_statistics(run, inputs, folder):
         prediction = row.get("prediction", "") if row else ""
         segment = {
             "id": identifier, "category": original.get("category", "") or "uncategorized",
+            **attempts.get(identifier, {}),
             "source": original["source"],
             "classification": classification_of(original), "result_present": row is not None,
             "model": row.get("model", run["model"]) if row else run["model"],
@@ -198,6 +204,9 @@ def summarize_segments(segments, *, wall=None, comet_system_score=None, include_
         "sacrebleu_scored_segments": len(lexical), "sacrebleu_coverage": len(lexical) / count if count else None,
         **corpus_scores(lexical),
     }
+    for field in ("api_attempts", "automatic_retries", "retry_wait_seconds", "api_request_seconds", "unfinished_api_attempts"):
+        measured = [segment[field] for segment in segments if field in segment]
+        result[field] = sum(measured) if measured else None
     if include_categories:
         result["by_category"] = {
             category: summarize_segments([s for s in segments if s["category"] == category], include_categories=False)

@@ -23,6 +23,7 @@ from run_benchmark import collect_statistics
 
 ROOT = Path(__file__).resolve().parent
 SUMMARY_FIELDS = [
+    "api_attempts", "automatic_retries", "retry_wait_seconds", "api_request_seconds", "unfinished_api_attempts",
     "classification", "group", "model", "instruction_variant", "instruction_sha256", "run_number", "workflow", "status",
     "total_segments", "successful_segments", "failed_segments", "scored_segments",
     "comet_coverage", "mean_comet_score", "common_scored_segments", "common_set_mean_comet",
@@ -237,7 +238,7 @@ def build_comparison(reports):
             if run["run_number"] in seen_runs:
                 raise ValueError(f"Duplicate run number in {path}: {run['run_number']}")
             seen_runs.add(run["run_number"])
-            for key in ("translation_csv", "translation_state", "model_settings_file", "prompt_template", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
+            for key in ("translation_csv", "translation_state", "model_settings_file", "request_attempts_file", "prompt_template", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
                 if run.get(key):
                     local_artifact(folder, run[key])
             if run.get("scored_csv") and not local_artifact(folder, run["scored_csv"]).is_file():
@@ -278,7 +279,7 @@ def build_comparison(reports):
                 "prompt_format": report.get("prompt_format"), "prompt_template_sha256": report.get("prompt_template_sha256"),
                 "model_settings": run.get("model_settings"),
                 "classification": "combined",
-                "artifacts": {key: run[key] for key in ("translation_csv", "translation_state", "model_settings_file", "prompt_template", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
+                "artifacts": {key: run[key] for key in ("translation_csv", "translation_state", "model_settings_file", "request_attempts_file", "prompt_template", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
             }
             if not run["statistics"]["scored_segments"]:
                 notices.append(f"{entry['model']} / {entry['instruction_variant']}: no COMET scores; excluded from COMET rankings.")
@@ -339,7 +340,7 @@ def write_comparison(comparison, output_parent):
                 entry["report_link"] = f"assets/source_{source['source_index']:02}/report.json"
                 entry["artifact_links"] = {
                     label: f"assets/source_{source['source_index']:02}/" + quote(local_artifact(origin, entry["artifacts"][key]).relative_to(origin).as_posix(), safe="/")
-                    for key, label in (("translation_csv", "Translations"), ("model_settings_file", "Model settings"), ("prompt_template", "Jinja template"), ("scored_csv", "COMET scores"), ("sacrebleu_csv", "BLEU / chrF++ scores"), ("sacrebleu_summary", "SacreBLEU settings"))
+                    for key, label in (("translation_csv", "Translations"), ("model_settings_file", "Model settings"), ("request_attempts_file", "API attempts"), ("prompt_template", "Jinja template"), ("scored_csv", "COMET scores"), ("sacrebleu_csv", "BLEU / chrF++ scores"), ("sacrebleu_summary", "SacreBLEU settings"))
                     if entry["artifacts"].get(key) and local_artifact(origin, entry["artifacts"][key]).is_file()
                 }
                 for view in comparison["classification_views"].values():

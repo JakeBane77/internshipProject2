@@ -10,6 +10,7 @@ from time import perf_counter
 from src.translation_resume import completed, file_hash, read_checkpoint, request_state, state_path
 from src.model_settings import settings_path
 from src.model_settings import DEFAULT_GENERATION_SETTINGS, configured_request_builder, generation_settings
+from src.api_retries import DEFAULT_RETRY_POLICY, NO_RETRIES, retry_policy
 
 import prompts
 import score_translations as comet_runner
@@ -101,6 +102,7 @@ def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=F
                    "--output", str(output), "--model", model, "--base-url", base_url,
                    "--timeout", str(timeout), "--max-tokens", str(report["max_tokens"]), "--prompt-format", state["prompt_format"]]
         command.extend(["--generation-settings", json.dumps(report.get("generation_settings") or {})])
+        command.extend(["--retry-policy", json.dumps(report.get("retry_policy") or NO_RETRIES)])
         if state.get("template_path"):
             command.extend(["--gemma-template", state["template_path"]])
         if not translation_runner.is_tildeopen_model(model):
@@ -152,7 +154,7 @@ def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=F
             save_checkpoint(report, folder)
 
 
-def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False, offline=None, create_html=None, command_runner=None, before_scoring=None):
+def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False, offline=None, create_html=None, command_runner=None, before_scoring=None, translation_only=False):
     """Resume frozen translation runs, then reuse the existing scoring recovery workflow."""
     command_runner = command_runner or run_command
     report_path = path if path.name == "report.json" else path / "report.json"
@@ -191,7 +193,7 @@ def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False
     try:
         run_translation_stage(report, folder, inputs, base_url=base_url, timeout=timeout, resume=True,
                               retry_completed=retry_completed, command_runner=command_runner)
-        if before_scoring is not None:
+        if before_scoring is not None and not translation_only:
             before_scoring(report, folder)
     except (Exception, KeyboardInterrupt) as error:
         code = 130 if isinstance(error, KeyboardInterrupt) else 1
@@ -210,6 +212,11 @@ def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False
     attempt["wall_seconds"] = report["last_translation_resume_seconds"] = perf_counter() - started
     attempt["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
     save_checkpoint(report, folder)
+    if translation_only:
+        ok = all(run.get("statistics", {}).get("successful_segments") == len(inputs) for run in report["runs"])
+        report["status"] = "translated" if ok else "translation_errors"
+        save_checkpoint(report, folder)
+        return 0 if ok else 1
     return workflow_scorer.resume_workflow(folder, create_html=create_html, command_runner=command_runner, offline=offline)
 
 
@@ -223,6 +230,8 @@ def main(argv=None, *, before_scoring=None):
     parser.add_argument("--output-dir", type=Path, default=ROOT / "results")
     parser.add_argument("--max-tokens", type=int)
     parser.add_argument("--generation-settings", help="JSON object of generation parameters; default: the shared screenshot baseline")
+    parser.add_argument("--retry-policy", help="JSON translation retry policy (default: two bounded retries)")
+    parser.add_argument("--translate-only", action="store_true", help="Save translation checkpoints without scoring or final reports")
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--comet-model", default=comet_runner.DEFAULT_MODEL)
     parser.add_argument("--comet-device", choices=("auto", "cpu", "cuda"), default="cpu", help="COMET evaluation device (default: cpu)")
@@ -240,18 +249,19 @@ def main(argv=None, *, before_scoring=None):
         return 0
     if args.resume:
         supplied = argv if argv is not None else sys.argv[1:]
-        forbidden = {"--input", "--instructions", "--model", "--max-tokens", "--generation-settings", "--output-dir", "--comet-model", "--comet-device", "--comet-batch-size"}
+        forbidden = {"--input", "--instructions", "--model", "--max-tokens", "--generation-settings", "--retry-policy", "--output-dir", "--comet-model", "--comet-device", "--comet-batch-size"}
         if any(value.split("=", 1)[0] in forbidden for value in supplied):
             parser.error("--resume uses the workflow's saved input, model, instructions and evaluation/generation settings; omit new-experiment options")
         explicit = lambda flag: any(value.split("=", 1)[0] == flag for value in supplied)
         return resume_benchmark(args.resume, base_url=args.base_url if explicit("--base-url") else None,
                                 timeout=args.timeout if explicit("--timeout") else None, retry_completed=args.retry_completed,
                                 offline=True if args.offline else None, create_html=False if args.no_html else None,
-                                before_scoring=before_scoring)
+                                before_scoring=before_scoring, translation_only=args.translate_only)
     if args.timeout <= 0 or args.comet_batch_size <= 0 or (args.max_tokens is not None and args.max_tokens <= 0):
         parser.error("Token limits, timeout and batch size must be positive")
     inputs = translation_runner.read_examples(args.input, require_classification=True)
     profile = generation_settings(args.generation_settings if args.generation_settings is not None else DEFAULT_GENERATION_SETTINGS)
+    retry_settings = retry_policy(args.retry_policy if args.retry_policy is not None else DEFAULT_RETRY_POLICY)
     if any(not row.get("reference", "").strip() for row in inputs):
         parser.error("Every input row needs a Lithuanian reference for COMET scoring")
     model = args.model or translation_runner.loaded_model(args.base_url.rstrip("/"), args.timeout)
@@ -287,6 +297,7 @@ def main(argv=None, *, before_scoring=None):
         "prompt_module_sha256": prompt_hash, "max_tokens": args.max_tokens,
         "temperature": profile.get("temperature", 0), "seed": profile.get("seed", None if tilde else 42),
         "generation_settings": profile,
+        "retry_policy": retry_settings,
         "request_timeout_seconds": args.timeout, "comet_model": args.comet_model,
         "base_url": args.base_url,
         "comet_device_requested": args.comet_device, "comet_batch_size": args.comet_batch_size,
@@ -327,6 +338,11 @@ def main(argv=None, *, before_scoring=None):
                               retry_completed=args.retry_completed, command_runner=run_command)
         if hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest() != prompt_hash:
             raise RuntimeError("prompts.py changed during testing; prompt comparisons are inconclusive.")
+        if args.translate_only:
+            ok = all(run.get("statistics", {}).get("successful_segments") == len(inputs) for run in report["runs"])
+            report["status"] = "translated" if ok else "translation_errors"
+            return_code = 0 if ok else 1
+            return return_code
         if before_scoring is not None:
             before_scoring(report, folder)
         try:
@@ -357,10 +373,14 @@ def main(argv=None, *, before_scoring=None):
                 collect_statistics(run, inputs, folder)
             except Exception as error:
                 run["error"] = str(error)
-        if not finalize_reports(report, folder, create_html=not args.no_html, started=started) and return_code == 0:
+        if args.translate_only:
+            report["translation_phase_finished_at_utc"] = datetime.now(timezone.utc).isoformat()
+            save_checkpoint(report, folder)
+        elif not finalize_reports(report, folder, create_html=not args.no_html, started=started) and return_code == 0:
             return_code = 1
-        print(f"\nReport: {folder / 'report.md'}")
-        print(f"Statistics CSV: {folder / 'summary.csv'}")
+        if not args.translate_only:
+            print(f"\nReport: {folder / 'report.md'}")
+            print(f"Statistics CSV: {folder / 'summary.csv'}")
         print(f"Detailed JSON: {folder / 'report.json'}")
     return return_code
 

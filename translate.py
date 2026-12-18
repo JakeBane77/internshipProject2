@@ -18,6 +18,8 @@ from prompts import (
     format_source_message, instruction_name,
 )
 from src.csv_io import read_csv
+from src.api_retries import (APIRequestError, DEFAULT_RETRY_POLICY, NO_RETRIES, RETRYABLE_STATUSES,
+                             attempts_path, request_with_retries, retry_policy)
 from src.classification import validate_classifications
 from src.model_settings import DEFAULT_GENERATION_SETTINGS, configured_request_builder, generation_settings, save_snapshot
 from src.translation_resume import (
@@ -101,9 +103,12 @@ def request_json(url, payload=None, timeout=300):
             detail = error.read().decode("utf-8", errors="replace")
         except (OSError, HTTPException) as read_error:
             detail = f"Could not read error response: {read_error}"
-        raise RuntimeError(f"LM Studio HTTP {error.code}: {detail}") from error
+        from src.api_retries import retry_after_seconds
+        raise APIRequestError(f"LM Studio HTTP {error.code}: {detail}", status=error.code,
+                              retryable=error.code in RETRYABLE_STATUSES,
+                              retry_after=retry_after_seconds(error.headers.get("Retry-After") if error.headers else None)) from error
     except (OSError, HTTPException) as error:
-        raise RuntimeError(f"Cannot reach LM Studio at {url}: {error}") from error
+        raise APIRequestError(f"Cannot reach LM Studio at {url}: {error}", retryable=True) from error
 
 
 def loaded_model(base_url, timeout):
@@ -155,6 +160,7 @@ def main(argv=None, *, tilde_only=False, gemma_only=False):
     parser.add_argument("--retry-completed", action="store_true", help="Request completed translations again as well; earlier outputs are backed up")
     parser.add_argument("--max-tokens", type=int, help="Output limit (default: 512; TildeOpen default defined in translate_tildeopen.py)")
     parser.add_argument("--generation-settings", help="JSON object of explicit generation parameters; {} retains the legacy request profile")
+    parser.add_argument("--retry-policy", help="JSON object with max_retries, backoff_seconds and max_backoff_seconds")
     parser.add_argument("--timeout", type=float, default=300, help="Timeout per HTTP request in seconds")
     parser.add_argument("--gemma-template", type=Path, help="Jinja template for TranslateGemma only; default: templates/gemma_prompt.jinja")
     args = parser.parse_args(argv)
@@ -178,6 +184,12 @@ def main(argv=None, *, tilde_only=False, gemma_only=False):
         args.generation_settings = saved.get("generation_settings") if saved else dict(DEFAULT_GENERATION_SETTINGS)
     if args.generation_settings is not None:
         args.generation_settings = generation_settings(args.generation_settings)
+    if args.retry_policy is None:
+        from src.model_settings import read_settings, settings_path
+        metadata_path = settings_path(args.output) if args.output else None
+        history = read_settings(metadata_path)["snapshots"] if metadata_path and metadata_path.is_file() else []
+        args.retry_policy = (history[-1].get("retry_policy") or NO_RETRIES) if history else NO_RETRIES if saved else DEFAULT_RETRY_POLICY
+    args.retry_policy = retry_policy(args.retry_policy)
     if args.max_tokens is None:
         args.max_tokens = saved.get("max_tokens")
     if args.prompt_format == "auto" and saved.get("prompt_format"):
@@ -266,7 +278,8 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
             save_rows(output, fields, [rows[row["id"]] for row in examples if row["id"] in rows])
         pending_ids = [example["id"] for example in examples if example["id"] not in rows or not completed(rows[example["id"]])]
         if pending_ids:
-            save_snapshot(output, base_url, model, args.timeout, prompt_format, variant, endpoint, payload, pending_ids=pending_ids)
+            save_snapshot(output, base_url, model, args.timeout, prompt_format, variant, endpoint, payload,
+                          pending_ids=pending_ids, retry_settings=getattr(args, "retry_policy", NO_RETRIES))
         for index, example in enumerate(examples, start=1):
             if example["id"] in rows and completed(rows[example["id"]]):
                 continue
@@ -279,10 +292,8 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
             try:
                 # Each sentence is an independent request. References are never sent.
                 endpoint, payload = request_builder(model, example["source"], prompt_format, args.max_tokens)
-                response = request_json(
-                    f"{base_url}{endpoint}", payload,
-                    timeout=args.timeout,
-                )
+                response = request_with_retries(request_json, f"{base_url}{endpoint}", payload, args.timeout,
+                                               getattr(args, "retry_policy", NO_RETRIES), journal=attempts_path(output), identifier=example["id"])
                 choice = response["choices"][0]
                 # Preserve response diagnostics even when no final translation was produced.
                 row["model"] = response.get("model") or model
