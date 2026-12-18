@@ -48,6 +48,11 @@ class CsvValidationTests(unittest.TestCase):
 
 
 class NetworkRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        metadata = patch("src.model_settings._get_json", side_effect=OSError("No metadata server in this test"))
+        metadata.start()
+        self.addCleanup(metadata.stop)
+
     def test_connection_reset_records_error_and_continues_to_next_id(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -75,6 +80,11 @@ class NetworkRecoveryTests(unittest.TestCase):
 
 
 class ResponseDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        metadata = patch("src.model_settings._get_json", side_effect=OSError("No metadata server in this test"))
+        metadata.start()
+        self.addCleanup(metadata.stop)
+
     def test_failed_responses_preserve_finish_reason_model_and_partial_output(self):
         cases = [
             ("chat", {"message": {"content": "", "reasoning_content": "Private test reasoning"}, "finish_reason": "length"}, "", "length"),

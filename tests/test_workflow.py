@@ -39,6 +39,11 @@ class PromptRegistryTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        metadata = patch("src.model_settings._get_json", side_effect=OSError("No metadata server in this test"))
+        metadata.start()
+        self.addCleanup(metadata.stop)
+
     def test_progress_checkpoint_does_not_render_final_formats(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)

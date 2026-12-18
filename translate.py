@@ -19,6 +19,7 @@ from prompts import (
 )
 from src.csv_io import read_csv
 from src.classification import validate_classifications
+from src.model_settings import save_snapshot
 from src.translation_resume import (
     backup_checkpoint, completed, output_lock, read_checkpoint, request_state,
     save_rows, save_state, state_path,
@@ -256,6 +257,9 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
         save_state(output, state)
         if not output.exists() or repair_tail or retry_completed:
             save_rows(output, fields, [rows[row["id"]] for row in examples if row["id"] in rows])
+        pending_ids = [example["id"] for example in examples if example["id"] not in rows or not completed(rows[example["id"]])]
+        if pending_ids:
+            save_snapshot(output, base_url, model, args.timeout, prompt_format, variant, endpoint, payload, pending_ids=pending_ids)
         for index, example in enumerate(examples, start=1):
             if example["id"] in rows and completed(rows[example["id"]]):
                 continue

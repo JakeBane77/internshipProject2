@@ -6,6 +6,7 @@ import json
 from export_html import STYLE
 from src.benchmark_reports import COLUMN_EXPLANATIONS
 from src.classification import REPORT_SCOPES
+from src.model_settings import SETTINGS_NOTE, settings_rows, setting_value
 
 
 EXPLANATIONS = {
@@ -108,6 +109,39 @@ def comparison_tables(report, *, prompts=False, classification="combined"):
 <details><summary>Category performance</summary><p>Category means use each entry's available scores; compare coverage before interpreting differences. Small categories may contain a single segment.</p>{category_table}</details></section>'''
 
 
+def model_settings_catalog(report):
+    overview, details = [], []
+    for entry in report["entries"]:
+        snapshots = (entry.get("model_settings") or {}).get("snapshots", [])
+        latest = snapshots[-1] if snapshots else {}
+        server = latest.get("server", {})
+        metadata = server.get("model", {})
+        parameters = latest.get("request", {}).get("parameters", {})
+        settings = entry["comparison_settings"]
+        seed = (setting_value(parameters["seed"]) if "seed" in parameters else "Not supplied") if snapshots else setting_value(settings.get("seed"))
+        overview.append(("", [], [escape(value) for value in (
+            entry["model"], entry["workflow"], entry["instruction_variant"],
+            setting_value(metadata.get("quantization")),
+            setting_value(server.get("load_settings", {}).get("context_length")),
+            setting_value(parameters.get("max_tokens", settings.get("max_tokens"))),
+            setting_value(parameters.get("temperature", settings.get("temperature"))),
+            seed, server.get("status", "Not recorded"), len(snapshots),
+        )]))
+        captures = []
+        for index, snapshot in enumerate(snapshots, 1):
+            rows = [("", [], [escape(section), escape(label), escape(setting_value(value))])
+                    for section, label, value in settings_rows(snapshot)]
+            captures.append(f'<h3>Snapshot {index}</h3>' + table(["Section", "Setting", "Value"], rows, f"settings-{entry['id']}-{index}"))
+        link = entry.get("artifact_links", {}).get("Model settings")
+        download = f'<p><a href="{escape(link)}">Model settings snapshots (JSON)</a></p>' if link else ""
+        details.append(f'<details><summary>{escape(entry["model"])} · {escape(entry["workflow"])} · {escape(entry["instruction_variant"])}</summary>{download}'
+                       + ("".join(captures) or '<p>No settings snapshot was recorded. Historical loaded settings are unavailable.</p>') + '</details>')
+    return ('<details id="model-settings"><summary>Model and request settings</summary><p>' + escape(SETTINGS_NOTE)
+            + '</p><p>All selected workflows are listed, across comparison groups. The overview shows the latest snapshot per instruction; expand the history for earlier translation attempts. Rows without snapshots show saved benchmark request settings only.</p>'
+            + table(["Model", "Workflow", "Instruction", "Quantization", "Loaded context", "Max tokens", "Temperature", "Seed", "Metadata status", "Snapshots"], overview, "model-settings-overview")
+            + '<details><summary>Full settings and snapshot history</summary>' + "".join(details) + '</details></details>')
+
+
 def render_comparison(report):
     models = sorted({entry["model"] for entry in report["entries"]})
     default_prompt_view = len(models) < 2 and bool(report["prompt_groups"])
@@ -151,6 +185,7 @@ dt{{font-weight:600}}dd{{margin-bottom:10px}}.notice{{border-left:4px solid #d99
 </style></head><body><main class="page"><header class="topbar"><div><div class="eyebrow">TRANSLATION BENCHMARK</div><h1>Model and prompt comparison</h1></div>
 <nav class="downloads"><a href="summary.csv" download>Model summary CSV</a><a href="prompt_summary.csv" download>Prompt summary CSV</a><a href="heatmaps.csv" download>Heatmap CSV</a><a href="segments.csv" download>Per-ID CSV</a><a href="comparison.json" download>Detailed JSON</a></nav></header>
 <p>{len(models)} models · {len(report['sources'])} saved workflows · {len(report['entries'])} instruction runs. Generated {escape(report['created_at_utc'])}.</p>
+{model_settings_catalog(report)}
 <div class="controls"><label>Source classification <select id="classification-scope"><option value="normal">Normal</option><option value="injection">Injection</option><option value="combined" selected>Combined</option></select></label><p id="classification-details"></p>
 <p>Classification labels the source text being translated, independently of the instruction preset. This selection updates scores, common IDs, rankings, heatmaps, charts and tables. Empty subsets remain unavailable. Historical unlabeled rows appear only in Combined. Combined scores are recalculated from segments, not averaged from class scores.</p></div>
 <p>Compare different models using the same prompt, or different prompts using the same model. Groups require matching input IDs/text/references, COMET checkpoint, output limit, temperature and seed. Charts and rankings compare the selected group only. Model runtime, quantization and warm-up can still affect timing; these reports do not establish statistical significance.</p>

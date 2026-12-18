@@ -96,6 +96,11 @@ def comet_minimum(segments):
 
 def collect_statistics(run, inputs, folder):
     translation_path = folder / run["translation_csv"]
+    from src.model_settings import read_settings, settings_path
+    metadata_path = settings_path(translation_path)
+    if metadata_path.is_file():
+        run["model_settings_file"] = metadata_path.relative_to(folder).as_posix()
+        run["model_settings"] = read_settings(metadata_path)
     translated = aligned_results(translation_path, inputs) if translation_path.exists() else {}
     scored = aligned_results(folder / run["scored_csv"], inputs) if run.get("scored_csv") else {}
     lexical, lexical_summary = {}, {}

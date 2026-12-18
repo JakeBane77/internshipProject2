@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
 from src.translation_resume import completed, file_hash, read_checkpoint, request_state, state_path
+from src.model_settings import settings_path
 
 import prompts
 import score_translations as comet_runner
@@ -108,7 +109,8 @@ def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=F
             command.append("--retry-completed")
         print(f"\nRun {run['run_number']}/{len(report['runs'])}: {run['instruction_variant']}", flush=True)
         run.update(command=command, status="translating", translation_reused=False,
-                   translation_state=state_path(output).relative_to(folder).as_posix())
+                   translation_state=state_path(output).relative_to(folder).as_posix(),
+                   model_settings_file=settings_path(output).relative_to(folder).as_posix())
         attempt = {"started_at_utc": datetime.now(timezone.utc).isoformat(), "log": run["test_log"],
                    "resume": resume, "retry_completed": retry_completed, "previous_complete": sum(completed(row) for row in saved.values())}
         run.setdefault("translation_attempts", []).append(attempt)

@@ -87,6 +87,7 @@ def save_checkpoint(report, folder):
 
 def save_reports(report, folder):
     """Render final CSV and Markdown alongside the JSON checkpoint."""
+    from src.model_settings import SETTINGS_NOTE, settings_rows, setting_value
     save_checkpoint(report, folder)
     runs = report["runs"]
     common = report["common_scored_ids"]
@@ -110,6 +111,23 @@ def save_reports(report, folder):
         f"Model: {cell(report['model'])}", "",
         f"Input: {cell(report['input_file'])} ({report['input_segments']} segments; snapshot: [input.csv](input.csv)).", "",
     ]
+    settings_lines = ["## Model and request settings", "", SETTINGS_NOTE, ""]
+    for run in runs:
+        snapshots = run.get("model_settings", {}).get("snapshots", [])
+        settings_lines.extend([f"### Settings for run {run['run_number']}: {cell(run['instruction_variant'])}", ""])
+        if not snapshots:
+            settings_lines.extend(["No settings snapshot was recorded for this run. Historical settings cannot be reconstructed from the current server.", ""])
+            continue
+        if run.get("model_settings_file"):
+            settings_lines.extend([f"[Model settings snapshots (JSON)]({run['model_settings_file']})", ""])
+        if len(snapshots) > 1:
+            settings_lines.extend(["Multiple translation attempts were recorded. Earlier snapshots are retained; settings may differ between attempts.", ""])
+        for index, snapshot in enumerate(snapshots, 1):
+            settings_lines.extend([f"Snapshot {index} (before translation requests):", "",
+                          "| Section | Setting | Value |", "| --- | --- | --- |"])
+            for section, label, value in settings_rows(snapshot):
+                settings_lines.append("| " + " | ".join(cell(v) for v in (section, label, setting_value(value))) + " |")
+            settings_lines.append("")
     if report.get("classification_counts", {}).get("unclassified"):
         lines.extend(["Historical rows without classification are included in Combined only. They are not assumed to be normal.", ""])
     for scope in REPORT_SCOPES:
@@ -139,6 +157,7 @@ def save_reports(report, folder):
                   "BLEU and chrF++ are corpus scores on a 0 to 100 scale, not percentages of correct translations. Sentence BLEU uses effective order for short strings; corpus BLEU uses standard fixed order. Corpus scores are never averages of sentence scores. Failed/unfinished translations remain unscored. SacreBLEU runs locally on CPU without model downloads.", ""])
     if report.get("html_export", {}).get("status") == "failed":
         lines.extend([f"HTML export error: {cell(report['html_export']['error'])}. The Markdown, CSV and JSON reports remain available.", ""])
+    lines.extend(settings_lines)
     for run in runs:
         lines.extend([f"## Run {run['run_number']}: {cell(run['instruction_variant'])}", "",
                       f"[Translations]({run['translation_csv']}) · [Test log]({run['test_log']})", ""])

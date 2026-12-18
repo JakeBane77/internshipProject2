@@ -19,6 +19,9 @@ from src.translation_resume import output_lock, state_path
 
 class TranslationResumeFixture(unittest.TestCase):
     def setUp(self):
+        metadata = patch("src.model_settings._get_json", side_effect=OSError("No metadata server in this test"))
+        metadata.start()
+        self.addCleanup(metadata.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

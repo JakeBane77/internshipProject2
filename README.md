@@ -56,7 +56,24 @@ Edit `DEFAULT_INPUT` and `DEFAULT_INSTRUCTIONS` near the top of `run_benchmark.p
 
 Translation is sequential: one source per request, or 300 requests per instruction on the full dataset. COMET batch size controls scoring only. A longer instruction does not require increasing batch size. LM Studio controls model loading, GPU offload, context length, precision, and quantization.
 
-Chat and TranslateGemma completion requests use temperature 0 and seed 42. A fixed seed does not guarantee identical outputs across inference runtimes. Record model revision, quantization, context length, and LM Studio settings alongside experiment results; these are not automatically captured in full.
+Chat and TranslateGemma completion requests use temperature 0 and seed 42. A fixed seed does not guarantee identical outputs across inference runtimes. Before sending translation requests, the runner automatically saves the selected model's server-reported metadata and loaded configuration alongside the exact request parameters. See **Model settings capture** below for coverage and limitations.
+
+### Model settings capture
+
+Each instruction's translation CSV has an adjacent `*.model_settings.json` file. It is saved atomically **before the first translation request**, including for standalone `translate.py`, TranslateGemma and TildeOpen runs. The runner reads [LM Studio's native model metadata API](https://lmstudio.ai/docs/developer/rest/list) at `/api/v1/models`, falling back to `/api/v0/models` for older servers. Only a matching model key, selected variant or loaded instance ID is used; another loaded model's settings are never substituted.
+
+Snapshots include:
+
+- Model identity, quantization, architecture, file format, parameter count and file size where exposed.
+- The selected loaded instance's engine and configuration: loaded context length, evaluation/physical batch sizes, parallelism, Flash Attention, KV-cache offload and any other returned fields.
+- The actual translation endpoint and explicit request parameters, including output limit, temperature, seed when supplied, streaming and stop sequences. Source text, reference translations and rendered prompts are excluded from this file; prompt definitions/templates remain in their existing artifacts.
+- Capture time, pending input IDs, API status and any metadata retrieval errors. Pending IDs describe the work remaining at capture time; an interruption can stop the attempt before all of those IDs are processed.
+
+Each resumed/retried translation attempt appends a snapshot, preserving the original observations. Fully completed outputs are skipped without a metadata request. Metadata failures do not prevent translation: explicit request settings are still saved, while unavailable server settings and the failure reason are reported. This observes the server at the start of an attempt; it does not monitor settings changed while requests are running.
+
+Benchmark Markdown/HTML reports include a **Model and request settings** section; JSON embeds the history at `runs[].model_settings.snapshots` and records its file at `runs[].model_settings_file`. Comparison HTML includes an expandable settings overview and full histories across all selected workflows, and comparison JSON retains each entry's snapshots. Portable HTML/comparison exports copy the settings JSON files with their other linked artifacts.
+
+Not every LM Studio UI setting is exposed through these endpoints. Omitted sampling parameters use server defaults; GPU layer counts, exact model revisions, server chat-template overrides and active thinking settings remain unavailable unless returned by the API. A model's maximum supported context is separate from its loaded context. Older experiments without snapshots are marked **not recorded**; their original runtime settings cannot be reconstructed from today's server. Capturing metadata does not change comparison grouping rules.
 
 ## Prompt selection
 
@@ -247,6 +264,7 @@ Each workflow folder contains:
 input.csv                         Exact input snapshot used by every instruction
 translations/NN_<instruction>.csv Per-ID translation results
 translations/NN_<instruction>.state.json Saved request settings for translation recovery
+translations/NN_<instruction>.model_settings.json Pre-translation model/load/request settings history
 translations/translation_backups/       Earlier CSV/state files when retrying saved output
 templates/gemma_prompt.jinja       Frozen TranslateGemma template, when the workflow uses it
 comet/scoring_<timestamp>/        Scored CSVs and summaries for each scoring attempt
@@ -369,7 +387,7 @@ Explicit inputs are all retained. Repeated instruction runs and historical workf
 - `prompt_summary.csv`: prompt-comparison statistics and ranks for applicable runs and each classification scope. Its shared-ID means are calculated within a model, separately from model-comparison means.
 - `heatmaps.csv`: one row per selected instruction run and classification scope, with full-precision matrix values and shared-ID counts for COMET, chrF++, BLEU and average request seconds.
 - `segments.csv` and `comparison.json`: every expected ID's score or failure, source/configuration metadata, model/prompt groups, heatmap cohorts with their shared IDs, and paired model score differences. Instruction hashes distinguish different definitions even when their aliases match. Full prompt text is included in JSON and expandable HTML details.
-- `assets/`: copies of the selected source reports, input snapshots, translation/scoring CSVs, scoring summaries, and available logs. Share the entire comparison folder to retain its artifact links.
+- `assets/`: copies of the selected source reports, input snapshots, translation/scoring CSVs, model settings snapshots, scoring summaries, and available logs. Share the entire comparison folder to retain its artifact links.
 
 Model-comparison groups require matching input IDs, source/reference text and categories, instruction text, COMET model ID, output token limit, temperature, and seed. Equivalent input snapshots with different CSV row ordering/BOMs are aligned by ID. Changed data, prompts, checkpoint IDs, or generation settings produce separate model groups. Different recorded checkpoint revisions/paths within a model-comparison group are rejected rather than ranked together.
 
@@ -477,7 +495,7 @@ If model detection fails, load exactly one language model or pass its LM Studio 
 | `compare_models.py` | Compare saved model results and generate cross-model reports. |
 | `prompts.py` | Instruction presets, source formatting, and completion examples. |
 
-Shared process execution, statistics, and report finalization live in `src/benchmark_runtime.py`. Atomic translation checkpoints, locks, request fingerprints and resume validation live in `src/translation_resume.py`. Report schemas/rendering live in `src/benchmark_reports.py`, classification validation/subset selection in `src/classification.py`, heatmap cohort/shared-set calculations in `src/comparison_heatmaps.py`, comparison tables/heatmaps/charts in `src/comparison_report.py`, HTML preservation checks in `src/html_preservation.py`, and CSV structure validation in `src/csv_io.py`.
+Shared process execution, statistics, and report finalization live in `src/benchmark_runtime.py`. Atomic translation checkpoints, locks, request fingerprints and resume validation live in `src/translation_resume.py`. Pre-translation LM Studio metadata and request settings capture lives in `src/model_settings.py`. Report schemas/rendering live in `src/benchmark_reports.py`, classification validation/subset selection in `src/classification.py`, heatmap cohort/shared-set calculations in `src/comparison_heatmaps.py`, comparison tables/heatmaps/charts in `src/comparison_report.py`, HTML preservation checks in `src/html_preservation.py`, and CSV structure validation in `src/csv_io.py`.
 
 Saved workflow folders keep the `results/tester_<timestamp>/` naming format and remain readable by the renamed commands. Generated experiments and comparisons are ignored under `results/` and `crossCompare/`.
 

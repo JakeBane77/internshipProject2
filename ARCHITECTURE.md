@@ -26,7 +26,7 @@ One workflow uses one selected translation model. For example, 300 inputs and fi
 1. **Prepare the experiment.** `run_benchmark.py` validates the dataset, resolves the model and instruction choices, creates a workflow folder, and copies the input to `input.csv`. It records hashes of the snapshot and prompts, plus generation and scoring settings.
 
    Without `--instructions`, TildeOpen automatically gets its single reference template; other models get the configured `DEFAULT_INSTRUCTIONS` sequence. Explicit incompatible model/instruction combinations are rejected before creating a workflow.
-2. **Generate translations.** It starts `translate.py` as a child process for each selected instruction. Each CSV row becomes one HTTP request to the local LM Studio server. Regular Gemma uses chat; only TranslateGemma uses the Jinja completion builder in `translate_gemma.py`. TildeOpen uses its reference builder. Responses, errors and request times are checkpointed atomically to `translations/`, with an adjacent request-state file. Recovery skips completed IDs and instruction runs by default.
+2. **Generate translations.** It starts `translate.py` as a child process for each selected instruction. Before sending translation requests, `src/model_settings.py` fetches the selected model's native LM Studio metadata and loaded configuration, then atomically saves those values alongside explicit request parameters in `*.model_settings.json`. Each CSV row becomes one HTTP request to the local LM Studio server. Regular Gemma uses chat; only TranslateGemma uses the Jinja completion builder in `translate_gemma.py`. TildeOpen uses its reference builder. Responses, errors and request times are checkpointed atomically to `translations/`, with an adjacent request-state file. Recovery skips completed IDs and instruction runs by default; attempts that need requests append settings snapshots without replacing earlier observations.
 3. **Run COMET.** `score_workflow.py:score_workflow()` validates saved translations and reuses matching COMET outputs. It invokes `score_translations.py` in a child process for files that still need scores. The child loads a local COMET checkpoint through PyTorch and scores source/prediction/reference triples.
 4. **Run SacreBLEU.** `score_sacrebleu.py:score_workflow()` runs directly in the benchmark process. It saves per-ID BLEU and chrF++ diagnostics and corpus scores, or reuses valid existing outputs. It needs no model weights.
 5. **Produce reports.** Shared runtime code joins results by input ID and calculates completion, timing, score coverage, category scores, and placeholder/HTML preservation for Normal, Injection and Combined. `src/benchmark_reports.py` writes JSON, CSV and Markdown. `export_html.py` creates the portable HTML report and copies linked artifacts.
@@ -118,6 +118,7 @@ The names are easy to confuse: **`score_workflow.py:score_workflow()` handles th
 | [`score_sacrebleu.py`](score_sacrebleu.py) | BLEU/chrF++ calculation, signatures, output validation/cache and standalone lexical recovery. |
 | [`src/benchmark_runtime.py`](src/benchmark_runtime.py) | Child-process execution/logging, alignment, statistics and report finalization. |
 | [`src/translation_resume.py`](src/translation_resume.py) | Durable translation checkpoints, request-state validation, output locks, backups and recovery of a truncated tail. |
+| [`src/model_settings.py`](src/model_settings.py) | Read-only native LM Studio metadata capture, explicit request parameters, atomic settings histories and shared report formatting. Uses native v1 with v0 fallback; records unavailable metadata without blocking translation. |
 | [`src/benchmark_reports.py`](src/benchmark_reports.py) | Report schema, column explanations, progress JSON and final Markdown/CSV rendering. |
 | [`export_html.py`](export_html.py) | Markdown-to-HTML export, benchmark charts and portable artifact copying. |
 | [`compare_models.py`](compare_models.py) | Workflow selection, model/prompt grouping, shared-ID comparisons, ranks and comparison data exports. |
@@ -142,6 +143,7 @@ results/tester_<timestamp>/
   templates/gemma_prompt.jinja        Frozen TranslateGemma completion template, when applicable
   translations/                      One translation CSV per instruction run
     *.state.json                     Input/request fingerprints and saved generation settings
+    *.model_settings.json            Model metadata, loaded configuration and request parameters captured before each translation attempt
     translation_backups/             Prior CSV/state files retained during retries
   comet/scoring_<timestamp>/         COMET CSVs and summary metadata
   sacrebleu/                         BLEU/chrF++ CSVs and summary metadata
