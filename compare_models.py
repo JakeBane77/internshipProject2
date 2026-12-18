@@ -177,7 +177,8 @@ def prompt_comparisons(entries, notices):
     for entry in entries:
         entry["prompt_group"] = None
         entry["prompt_statistics"] = {"common_scored_segments": 0, "common_set_mean_comet": None, "quality_rank": None}
-        identity = {**entry["comparison_settings"], "model": entry["model"]}
+        identity = {**entry["comparison_settings"], "model": entry["model"],
+                    "prompt_format": entry.get("prompt_format"), "prompt_template_sha256": entry.get("prompt_template_sha256")}
         cohorts.setdefault(json.dumps(identity, sort_keys=True), (identity, []))[1].append(entry)
     for identity, members in cohorts.values():
         revisions = {entry["checkpoint_identity"] for entry in members if entry["statistics"]["scored_segments"]}
@@ -214,6 +215,10 @@ def build_comparison(reports):
             raise ValueError(f"Input snapshot hash mismatch: {snapshot}")
         if report.get("input_segments") != len(inputs):
             raise ValueError(f"Input count mismatch: {path}")
+        if report.get("prompt_template"):
+            template = local_artifact(folder, report["prompt_template"])
+            if hashlib.sha256(template.read_bytes()).hexdigest() != report.get("prompt_template_sha256"):
+                raise ValueError(f"Prompt template hash mismatch: {template}")
         canonical = [{**{key: row.get(key, "") for key in ("id", "category", "source", "reference")},
                       "classification": classification_of(row)}
                      for row in sorted(inputs, key=lambda row: row["id"])]
@@ -231,7 +236,7 @@ def build_comparison(reports):
             if run["run_number"] in seen_runs:
                 raise ValueError(f"Duplicate run number in {path}: {run['run_number']}")
             seen_runs.add(run["run_number"])
-            for key in ("translation_csv", "translation_state", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
+            for key in ("translation_csv", "translation_state", "prompt_template", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary"):
                 if run.get(key):
                     local_artifact(folder, run[key])
             if run.get("scored_csv") and not local_artifact(folder, run["scored_csv"]).is_file():
@@ -268,8 +273,9 @@ def build_comparison(reports):
                 "statistics": run["statistics"], "segments": run["segments"],
                 "sacrebleu_configuration": run.get("sacrebleu_configuration"),
                 "sacrebleu_status": run.get("sacrebleu_status", "not_scored"),
+                "prompt_format": report.get("prompt_format"), "prompt_template_sha256": report.get("prompt_template_sha256"),
                 "classification": "combined",
-                "artifacts": {key: run[key] for key in ("translation_csv", "translation_state", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
+                "artifacts": {key: run[key] for key in ("translation_csv", "translation_state", "prompt_template", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
             }
             if not run["statistics"]["scored_segments"]:
                 notices.append(f"{entry['model']} / {entry['instruction_variant']}: no COMET scores; excluded from COMET rankings.")
@@ -330,7 +336,7 @@ def write_comparison(comparison, output_parent):
                 entry["report_link"] = f"assets/source_{source['source_index']:02}/report.json"
                 entry["artifact_links"] = {
                     label: f"assets/source_{source['source_index']:02}/" + quote(local_artifact(origin, entry["artifacts"][key]).relative_to(origin).as_posix(), safe="/")
-                    for key, label in (("translation_csv", "Translations"), ("scored_csv", "COMET scores"), ("sacrebleu_csv", "BLEU / chrF++ scores"), ("sacrebleu_summary", "SacreBLEU settings"))
+                    for key, label in (("translation_csv", "Translations"), ("prompt_template", "Jinja template"), ("scored_csv", "COMET scores"), ("sacrebleu_csv", "BLEU / chrF++ scores"), ("sacrebleu_summary", "SacreBLEU settings"))
                     if entry["artifacts"].get(key) and local_artifact(origin, entry["artifacts"][key]).is_file()
                 }
                 for view in comparison["classification_views"].values():

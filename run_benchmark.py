@@ -49,6 +49,8 @@ def translation_context(report, run, inputs, folder):
     model = report["model"]
     tilde = translation_runner.is_tildeopen_model(model)
     variant = run["instruction_variant"]
+    prompt_format = report.get("prompt_format", "completion" if tilde else "chat")
+    template_path = None
     if tilde:
         from translate_tildeopen import build_request
         text = prompts.TILDEOPEN_PROMPT_TEMPLATE
@@ -58,11 +60,18 @@ def translation_context(report, run, inputs, folder):
         if text is None:
             raise ValueError(f"Saved instruction {variant} is unavailable in prompts.py.")
         builder = lambda model, source, prompt_format, tokens: translation_runner.build_request(model, source, prompt_format, tokens, text)
+        if translation_runner.is_gemma_model(model) and prompt_format == "completion":
+            from translate_gemma import create_request_builder
+            if not report.get("prompt_template"):
+                raise ValueError("Gemma completion workflow is missing its saved Jinja template.")
+            template_path = workflow_scorer.workflow_path(folder, report["prompt_template"])
+            if file_hash(template_path) != report.get("prompt_template_sha256"):
+                raise ValueError("The saved Gemma Jinja template changed; restore the original template before resuming.")
+            builder = create_request_builder(text, template_path)
     if text != run.get("instruction_text") or (run.get("instruction_sha256") and hashlib.sha256(text.encode("utf-8")).hexdigest() != run["instruction_sha256"]):
         raise ValueError(f"Saved instruction {variant} differs from prompts.py; use the original prompt definitions or start a new workflow.")
-    prompt_format = "completion" if tilde else "chat"
     endpoint, payload = builder(model, inputs[0]["source"], prompt_format, report["max_tokens"])
-    state = request_state(folder / "input.csv", model, prompt_format, variant, endpoint, payload)
+    state = request_state(folder / "input.csv", model, prompt_format, variant, endpoint, payload, template_path=template_path)
     fields = translation_runner.OUTPUT_FIELDS if "classification" in inputs[0] else [f for f in translation_runner.OUTPUT_FIELDS if f != "classification"]
     return state, fields
 
@@ -87,7 +96,9 @@ def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=F
         previous_hash = file_hash(output) if output.exists() else None
         command = [sys.executable, "-u", str(ROOT / "translate.py"), "--input", str(snapshot),
                    "--output", str(output), "--model", model, "--base-url", base_url,
-                   "--timeout", str(timeout), "--max-tokens", str(report["max_tokens"])]
+                   "--timeout", str(timeout), "--max-tokens", str(report["max_tokens"]), "--prompt-format", state["prompt_format"]]
+        if state.get("template_path"):
+            command.extend(["--gemma-template", state["template_path"]])
         if not translation_runner.is_tildeopen_model(model):
             command.extend(["--instruction", run["instruction_variant"]])
         if resume:
@@ -236,7 +247,7 @@ def main(argv=None):
     model = args.model or translation_runner.loaded_model(args.base_url.rstrip("/"), args.timeout)
     tilde = translation_runner.is_tildeopen_model(model)
     if any((variant == "tildeopen_reference") != tilde for _, variant, _ in selections):
-        parser.error("TildeOpen requires --instructions TILDEOPEN_PROMPT_TEMPLATE; chat instruction variants require a non-Tilde model")
+        parser.error("TildeOpen requires --instructions TILDEOPEN_PROMPT_TEMPLATE; instruction presets require a non-Tilde model")
     if args.max_tokens is None:
         if tilde:
             from translate_tildeopen import DEFAULT_MAX_TOKENS
@@ -267,7 +278,14 @@ def main(argv=None):
         "comet_offline": args.offline, "html_enabled": not args.no_html,
         "python_executable": sys.executable, "runs": [],
         "classification_counts": {label: sum(row["classification"] == label for row in inputs) for label in ("normal", "injection")},
+        "prompt_format": "completion" if tilde else translation_runner.prompt_format_for(model, "auto"),
     }
+    if translation_runner.is_gemma_model(model) and report["prompt_format"] == "completion":
+        from translate_gemma import DEFAULT_TEMPLATE
+        template_path = folder / "templates" / DEFAULT_TEMPLATE.name
+        template_path.parent.mkdir()
+        template_path.write_bytes(DEFAULT_TEMPLATE.read_bytes())
+        report.update(prompt_template=template_path.relative_to(folder).as_posix(), prompt_template_sha256=file_hash(template_path))
     for index, (requested, variant, instruction) in enumerate(selections, 1):
         stem = f"{index:02}_{variant}"
         report["runs"].append({
@@ -276,12 +294,14 @@ def main(argv=None):
             "model": model, "status": "pending", "translation_csv": f"translations/{stem}.csv",
             "test_log": f"logs/{stem}.log",
         })
+        if report.get("prompt_template"):
+            report["runs"][-1]["prompt_template"] = report["prompt_template"]
     print(f"Workflow folder: {folder}", flush=True)
     save_checkpoint(report, folder)
     return_code = 1
     try:
         print("Checking local evaluation/report dependencies before translation tests...", flush=True)
-        dependency_check = "from comet import download_model, load_from_checkpoint; from sacrebleu.metrics import BLEU, CHRF; "
+        dependency_check = "from comet import download_model, load_from_checkpoint; from sacrebleu.metrics import BLEU, CHRF; from jinja2 import Environment; "
         if not args.no_html:
             dependency_check += "from markdown_it import MarkdownIt; "
         dependency_check += "print('Evaluation/report imports OK')"

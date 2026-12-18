@@ -1,8 +1,9 @@
-"""Translate the test CSV using a local LM Studio server (standard library only)."""
+"""Translate CSV input through LM Studio; Gemma completions use a local Jinja template."""
 
 import argparse
 import csv
 import json
+import re
 import sys
 from datetime import datetime
 from functools import partial
@@ -33,11 +34,22 @@ OUTPUT_FIELDS = [
 
 
 def prompt_format_for(model, requested):
+    if is_translategemma_model(model) and requested == "chat":
+        raise ValueError("TranslateGemma requires /v1/completions with a Jinja prompt. This chat configuration cannot be continued; start a new workflow/output file.")
     if requested != "auto":
         return requested
     name = model.lower().split("@")[0].replace("_", "/").rsplit("/", 1)[-1]
     name = name.removesuffix("-gguf")
-    return "completion" if name in {"tildeopen-30b", "tildeopen-30b-64k"} else "chat"
+    return "completion" if name in {"tildeopen-30b", "tildeopen-30b-64k"} or is_gemma_model(model) else "chat"
+
+
+def is_gemma_model(model):
+    name = model.lower()
+    return is_translategemma_model(model) or (bool(re.search(r"(?:^|[/_-])gemma(?=$|[-_123])", name)) and not re.search(r"gemma[-_]?4(?:[-_]|$)", name))
+
+
+def is_translategemma_model(model):
+    return bool(re.search(r"(?:^|[/_-])translate[-_]?gemma(?=$|[-_\d])", model.lower()))
 
 
 def is_tildeopen_model(model):
@@ -45,8 +57,13 @@ def is_tildeopen_model(model):
 
 
 def build_request(model, source, prompt_format, max_tokens, instruction=None):
+    if is_translategemma_model(model) and prompt_format != "completion":
+        raise ValueError("TranslateGemma requires /v1/completions with a Jinja prompt. Start a new workflow/output rather than resuming chat-formatted translations.")
     if instruction is None:
         instruction = INSTRUCTION
+    if prompt_format == "completion" and is_gemma_model(model):
+        from translate_gemma import build_request as build_gemma_request
+        return build_gemma_request(model, source, prompt_format, max_tokens, instruction)
     payload = {
         "model": model, "temperature": 0, "seed": 42,
         "max_tokens": max_tokens, "stream": False,
@@ -115,17 +132,17 @@ def read_examples(path, *, require_classification=False):
     return rows
 
 
-def main(argv=None, *, tilde_only=False):
+def main(argv=None, *, tilde_only=False, gemma_only=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:1234", help="LM Studio server root URL")
     parser.add_argument("--model", help="Model ID; defaults to the single loaded language model")
     parser.add_argument(
         "--instruction", choices=tuple(INSTRUCTION_VARIANTS),
-        help="Chat instruction variant; defaults to INSTRUCTION in prompts.py",
+        help="Chat/Gemma instruction variant; defaults to INSTRUCTION in prompts.py",
     )
     parser.add_argument(
         "--prompt-format", choices=("auto", "chat", "completion"), default="auto",
-        help="TildeOpen uses translate_tildeopen.py completion prompts; other models default to chat",
+        help="Gemma 1-3 and TildeOpen default to completion; other models default to chat",
     )
     parser.add_argument("--input", type=Path, default=ROOT / "data" / "sample.csv")
     parser.add_argument("--output", type=Path, help="Output CSV; existing files resume and skip completed translations by default")
@@ -133,6 +150,7 @@ def main(argv=None, *, tilde_only=False):
     parser.add_argument("--retry-completed", action="store_true", help="Request completed translations again as well; earlier outputs are backed up")
     parser.add_argument("--max-tokens", type=int, help="Output limit (default: 512; TildeOpen default defined in translate_tildeopen.py)")
     parser.add_argument("--timeout", type=float, default=300, help="Timeout per HTTP request in seconds")
+    parser.add_argument("--gemma-template", type=Path, help="Jinja template for Gemma completions; default: templates/gemma_prompt.jinja")
     args = parser.parse_args(argv)
     if args.resume and not args.output:
         parser.error("--resume requires --output so the saved translations can be identified")
@@ -154,12 +172,18 @@ def main(argv=None, *, tilde_only=False):
         args.max_tokens = saved.get("max_tokens")
     if args.prompt_format == "auto" and saved.get("prompt_format"):
         args.prompt_format = saved["prompt_format"]
+    if args.gemma_template is None and saved.get("template_path"):
+        args.gemma_template = Path(saved["template_path"])
     model = args.model or saved.get("requested_model") or loaded_model(base_url, args.timeout)
     if tilde_only and not is_tildeopen_model(model):
         parser.error("translate_tildeopen.py requires a TildeOpen model. Use translate.py for other models.")
+    if gemma_only and not is_gemma_model(model):
+        parser.error("translate_gemma.py requires Gemma 1-3 or TranslateGemma. Use translate.py for other models.")
+    if args.gemma_template is not None and not is_gemma_model(model):
+        parser.error("--gemma-template applies only to Gemma completions")
     if is_tildeopen_model(model):
         if args.instruction is not None:
-            parser.error("--instruction applies to chat models; TildeOpen uses TILDEOPEN_PROMPT_TEMPLATE.")
+            parser.error("--instruction applies to chat/Gemma presets; TildeOpen uses TILDEOPEN_PROMPT_TEMPLATE.")
         if args.prompt_format == "chat":
             parser.error("TildeOpen uses its reference completion prompt; choose auto or completion.")
         from translate_tildeopen import DEFAULT_MAX_TOKENS, build_request as build_tildeopen_request
@@ -171,11 +195,21 @@ def main(argv=None, *, tilde_only=False):
     if args.max_tokens is None:
         args.max_tokens = 512
     prompt_format = prompt_format_for(model, args.prompt_format)
-    if prompt_format != "chat" and args.instruction is not None:
+    gemma_completion = is_gemma_model(model) and prompt_format == "completion"
+    if gemma_only and not gemma_completion:
+        parser.error("translate_gemma.py uses completions; resume older chat outputs with translate.py")
+    if args.gemma_template is not None and not gemma_completion:
+        parser.error("--gemma-template requires completion format")
+    if prompt_format != "chat" and not gemma_completion and args.instruction is not None:
         parser.error("--instruction requires chat mode")
     instruction = INSTRUCTION_VARIANTS[args.instruction] if args.instruction else INSTRUCTION
     builder = partial(build_request, instruction=instruction)
-    variant = instruction_name(instruction) if prompt_format == "chat" else "completion_examples"
+    if gemma_completion:
+        from translate_gemma import DEFAULT_TEMPLATE, create_request_builder
+        args.gemma_template = args.gemma_template or DEFAULT_TEMPLATE
+        builder = create_request_builder(instruction, args.gemma_template)
+        print(f"Runner: translate_gemma.py (Jinja: {args.gemma_template})", flush=True)
+    variant = instruction_name(instruction) if prompt_format == "chat" or gemma_completion else "completion_examples"
     return run_translations(args, model, prompt_format, builder, variant)
 
 
@@ -185,7 +219,7 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
     examples = read_examples(args.input, require_classification=not resuming)
     base_url = args.base_url.rstrip("/")
     if variant is None:
-        if prompt_format == "chat":
+        if prompt_format == "chat" or is_gemma_model(model):
             variant = instruction_name(INSTRUCTION)
         else:
             variant = "tildeopen_reference" if is_tildeopen_model(model) else "completion_examples"
@@ -196,13 +230,14 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
     print(f"Model: {model}", flush=True)
     print(f"Prompt format: {prompt_format}", flush=True)
     print(f"Instruction variant: {variant}", flush=True)
-    if prompt_format == "completion" and not is_tildeopen_model(model):
+    if prompt_format == "completion" and not is_tildeopen_model(model) and not is_gemma_model(model):
         print("Using three independent translation examples for base-model completion.", flush=True)
     print(f"Output: {output.resolve()}", flush=True)
 
     fields = OUTPUT_FIELDS if "classification" in examples[0] else [field for field in OUTPUT_FIELDS if field != "classification"]
     endpoint, payload = request_builder(model, examples[0]["source"], prompt_format, args.max_tokens)
-    state = request_state(args.input, model, prompt_format, variant, endpoint, payload)
+    print(f"API endpoint: {base_url}{endpoint}", flush=True)
+    state = request_state(args.input, model, prompt_format, variant, endpoint, payload, template_path=getattr(args, "gemma_template", None))
     retry_completed = getattr(args, "retry_completed", False)
     with output_lock(output):
         rows, repair_tail, has_state = read_checkpoint(output, examples, state, fields)

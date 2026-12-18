@@ -8,6 +8,7 @@ import math
 import os
 import shutil
 import tempfile
+from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime
 
@@ -25,12 +26,15 @@ def state_path(output):
     return output.with_suffix(".state.json")
 
 
-def request_state(input_path, model, prompt_format, variant, endpoint, payload):
+def request_state(input_path, model, prompt_format, variant, endpoint, payload, *, template_path=None):
     signature = hashlib.sha256(json.dumps({"endpoint": endpoint, "payload": payload},
                                          ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
-    return {"version": 1, "input_sha256": file_hash(input_path), "requested_model": model,
+    state = {"version": 1, "input_sha256": file_hash(input_path), "requested_model": model,
             "prompt_format": prompt_format, "instruction_variant": variant, "request_sha256": signature,
             "max_tokens": payload.get("max_tokens")}
+    if template_path is not None:
+        state["template_path"] = str(Path(template_path).resolve())
+    return state
 
 
 @contextmanager
@@ -96,8 +100,11 @@ def read_checkpoint(output, examples, state, fields):
     """Accept only aligned rows; repair only an incomplete final physical CSV record."""
     manifest = state_path(output)
     has_state = manifest.exists()
-    if has_state and json.loads(manifest.read_text(encoding="utf-8-sig")) != state:
-        raise ValueError(f"Translation input/model/prompt/settings changed for {output}. Use the original settings or a new output file.")
+    if has_state:
+        previous = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        # A template may move with an archived workflow. Its rendered request is fingerprinted.
+        if {k: v for k, v in previous.items() if k != "template_path"} != {k: v for k, v in state.items() if k != "template_path"}:
+            raise ValueError(f"Translation input/model/prompt/settings changed for {output}. Use the original settings or a new output file.")
     if not output.exists():
         return {}, False, has_state
     raw = output.read_bytes()
