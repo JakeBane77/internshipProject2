@@ -12,5 +12,8 @@ markdown-it-py>=4,<5
 # Locally rendered Gemma completion prompts.
 Jinja2>=3.1.6,<4
 
+# Embedded rendered HTML reports in the Windows desktop GUI (Edge WebView2).
+tkwebview==0.3.0; sys_platform == "win32"
+
 # Translation runs in LM Studio; no Python inference runtime is required.
 # For GPU COMET scoring, install a CUDA-enabled PyTorch build for the local GPU.

@@ -6,6 +6,16 @@ This project compares open models translating English into Lithuanian. LM Studio
 
 [Open the architecture diagram](docs/architecture.svg). It is a standalone SVG that opens in a browser without a server or additional tools.
 
+## Desktop entry point
+
+`gui.py` launches a Tkinter workspace. `src/desktop_gui.py` owns the file browser, workflow command builder, read-only viewer tabs, and terminal widgets. `src/gui_runtime.py` supplies bounded TXT/CSV/JSON/HTML text/source previews and shell subprocess execution. Commands run in a separate process group with stdout/stderr read on a worker thread; a queue delivers output to Tk's event loop. Force stop terminates the process tree, including nested workflow subprocesses. Workflow shortcuts use the current Python interpreter and the existing CLI scripts, preserving their configuration, checkpoints, and report behavior.
+
+`src/gui_html_reader.py` embeds a Windows WebView2 control through `tkwebview`. Native calls enter through a C-level Tcl command so Tk's thread state remains active when WebView2 pumps Windows messages; this prevents fatal re-entry during initialization and resizing. It loads the full file URL so CSS, images, JavaScript dashboards, and relative links retain their normal browser behavior. Readable text and original source remain separate bounded previews. A narrow JavaScript callback queues page metadata, find results, and local artifact-link requests; Tk handles those events on its own loop. CSV/JSON/TXT/Markdown/log links open in existing viewer tabs. Reader teardown cancels callbacks and explicitly disposes the native browser before destroying the Tk host. Missing native dependencies fall back to text/source and external browser viewing.
+
+Desktop workflow definitions live in `src/gui_workflows.py`: each CLI has its own path selectors, value fields, action flags, and argument validation. `src/gui_workflow_controls.py` renders those definitions as input lists and an options tab. Multi-path arguments remain separate list entries through command quoting; comparison supports mixed workflow folders/report files and automation supports multiple dataset overrides. Changing a control rebuilds the command, and switching workflows replaces the form to avoid retaining incompatible options.
+
+`src/gui_defaults.py` resolves inherited values from literal project constants, experiment JSON, and saved reports/sessions without importing scoring packages or calling LM Studio. Fields retain separate display and override state: grey defaults remain populated but are omitted from CLI arguments, while explicit edits survive changes to the selected configuration. File contents are cached by modification time and size. JSON editors expose generation/retry options and configuration-only settings. Windows command quoting preserves JSON quotes and backslashes through PowerShell's native argument forwarding.
+
 ## The terms used in the code
 
 | Term | Meaning |
