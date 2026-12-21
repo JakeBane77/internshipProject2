@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from src.gui_workflows import PRESETS, WORKFLOW_FORMS, path_values
-from src.gui_defaults import DefaultHint, default_text, workflow_defaults
+from src.gui_defaults import DefaultHint, default_text, literal_default, workflow_defaults
 from src.design_system import COLORS, FONT
 
 
@@ -467,6 +467,26 @@ class WorkflowControls(ttk.Notebook):
             raise ValueError("This workflow has no input path. Choose a workflow that accepts this file or folder.")
         self.pickers[option].add(paths)
 
+    def instruction_selection(self):
+        import prompts
+        field = self.value_fields["--instructions"]
+        if field.empty_override:
+            return []
+        value = field.get() or self.defaults.get("--instructions")
+        if isinstance(value, DefaultHint):
+            value = literal_default("run_benchmark.py", "DEFAULT_INSTRUCTIONS") if "Automatic by model" in value.text else []
+        try:
+            selected = shlex.split(value) if isinstance(value, str) else list(value or [])
+        except ValueError:
+            return []
+        return [alias if alias in prompts.INSTRUCTION_PRESETS else next((key for key, preset in prompts.INSTRUCTION_PRESETS.items()
+                if preset.text == getattr(prompts, alias, None)), alias) for alias in selected]
+
+    def set_instruction_selection(self, selected):
+        field = self.value_fields["--instructions"]
+        field.empty_override = not selected
+        field.variable.set(shlex.join(selected))
+
     def choose_prompts(self):
         from prompts import INSTRUCTION_PRESETS
 
@@ -478,19 +498,20 @@ class WorkflowControls(ttk.Notebook):
         choices = tk.Listbox(window, selectmode="extended", exportselection=False, font=("Segoe UI", 10))
         choices.pack(fill="both", expand=True, padx=10)
         aliases = list(INSTRUCTION_PRESETS)
-        try:
-            inherited = self.defaults.get("--instructions")
-            selected = shlex.split(self.value_fields["--instructions"].get()) if self.value_fields["--instructions"].get() else (
-                inherited if isinstance(inherited, (list, tuple)) else [])
-        except ValueError:
-            selected = []
+        selected = self.instruction_selection()
         for index, alias in enumerate(aliases):
             choices.insert("end", alias)
             if alias in selected:
                 choices.selection_set(index)
 
+        error = tk.StringVar()
+        ttk.Label(window, textvariable=error, foreground=COLORS["danger"], padding=10).pack(anchor="w")
+
         def apply():
-            self.variables["--instructions"].set(shlex.join([aliases[index] for index in choices.curselection()]))
+            if not choices.curselection():
+                error.set("Select at least one prompt or reset to automatic defaults.")
+                return
+            self.set_instruction_selection([aliases[index] for index in choices.curselection()])
             window.destroy()
 
         ttk.Button(window, text="Use selected prompts", command=apply).pack(side="right", padx=10, pady=10)

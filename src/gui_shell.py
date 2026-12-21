@@ -10,6 +10,7 @@ from src.gui_defaults import DefaultHint
 from src.gui_records import (RecentAutomation, RecentComparison, RecentRun, RecentTranslation, basename,
                              discover_recent_automations, discover_recent_comparisons, discover_recent_runs, friendly_model)
 from src.gui_history import HISTORY_PAGE_SIZE, build_history, history_values, search_history
+from src.gui_search import DebouncedCall
 from src.gui_runtime import PRESETS, read_preview
 from src.gui_workflow_controls import DefaultField
 
@@ -90,6 +91,8 @@ class WorkspaceLayout:
         self.recent_automations, self.recent_expansion = [], {}
         self.recent_page, self.recent_page_count = 0, 1
         self.summary_timer = None
+        self.primary_layout_timer = None
+        self.primary_compact = False
         self.layout_timer = None
         self.filter_timer = None
         self.settings_visible = False
@@ -141,6 +144,7 @@ class WorkspaceLayout:
         form_layout.rowconfigure(0, weight=1)
         scroll = self.form_scroll = ScrollArea(form_layout)
         scroll.grid(row=0, column=0, sticky="nsew")
+        scroll.canvas.bind("<Configure>", self._primary_layout_changed, add=True)
         form = scroll.body
         selector = ttk.Frame(form, style="Page.TFrame")
         selector.grid(row=0, column=0, sticky="ew", pady=(0, 12))
@@ -159,6 +163,7 @@ class WorkspaceLayout:
         self.prompt_card.columnconfigure(0, weight=1)
         self.prompt_host = ttk.Frame(self.prompt_card, style="CardBody.TFrame")
         self.prompt_host.grid(row=0, column=0, sticky="ew")
+        self.prompt_host.bind("<Configure>", self._wrap_prompt_explanations)
         self.advanced_disclosure = Disclosure(form, "Generation, evaluation, and advanced options")
         self.advanced_disclosure.grid(row=3, column=0, sticky="ew", pady=(0, 14))
         self.workflow_host = ttk.Frame(self.advanced_disclosure.body, style="CardBody.TFrame")
@@ -194,8 +199,15 @@ class WorkspaceLayout:
         ttk.Button(preview, text="Rebuild command", command=self.build_command).grid(row=3, column=0, sticky="e", pady=(10, 0))
         self.command_panel = form
 
-        summary = self.summary_card = ttk.Frame(form_layout, style="Card.TFrame", padding=22, width=300)
-        summary.grid(row=0, column=1, sticky="new", padx=(18, 0))
+        summary_column = ttk.Frame(form_layout, style="Page.TFrame")
+        summary_column.grid(row=0, column=1, sticky="nsew", padx=(18, 0))
+        summary_column.columnconfigure(0, weight=1)
+        summary_column.rowconfigure(0, weight=1)
+        self.summary_scroll = ScrollArea(summary_column)
+        self.summary_scroll.canvas.configure(width=300)
+        self.summary_scroll.grid(row=0, column=0, sticky="nsew")
+        summary = self.summary_card = ttk.Frame(self.summary_scroll.body, style="Card.TFrame", padding=22, width=300)
+        summary.grid(row=0, column=0, sticky="new")
         summary.columnconfigure(0, weight=1)
         self.summary_title = ttk.Label(summary, text="Run summary", style="CardTitle.TLabel")
         self.summary_title.grid(row=0, column=0, sticky="w")
@@ -211,12 +223,26 @@ class WorkspaceLayout:
         self.evaluation_title.grid(row=6, column=0, sticky="w", pady=(20, 8))
         self.evaluation_tags = ttk.Label(summary, text="COMET    chrF++    BLEU", style="CardMuted.TLabel")
         self.evaluation_tags.grid(row=7, column=0, sticky="w")
-        self.run_button = ttk.Button(summary, text="Start benchmark", style="Run.TButton", command=self.run_command)
-        self.run_button.grid(row=8, column=0, sticky="ew", pady=(24, 10))
-        ttk.Label(summary, textvariable=self.validation, foreground=COLORS["danger"], wraplength=265, style="Card.TLabel").grid(row=9, column=0, sticky="w")
+        action_bar = ttk.Frame(summary_column, style="Card.TFrame", padding=12)
+        action_bar.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        action_bar.columnconfigure(0, weight=1)
+        ttk.Label(action_bar, textvariable=self.validation, foreground=COLORS["danger"], wraplength=265,
+                  style="Card.TLabel").grid(row=0, column=0, sticky="w")
+        self.run_button = ttk.Button(action_bar, text="Start benchmark", style="Run.TButton", command=self.run_command)
+        self.run_button.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         ttk.Label(summary, textvariable=self.status, style="CardMuted.TLabel", wraplength=265).grid(row=10, column=0, sticky="w", pady=(8, 0))
         self.summary_hint = tk.StringVar(value="Uses your LM Studio server.")
         ttk.Label(summary, textvariable=self.summary_hint, wraplength=265, style="CardMuted.TLabel").grid(row=11, column=0, sticky="w", pady=(12, 0))
+        def bind_summary_scroll(widget):
+            widget.bind("<MouseWheel>", self.summary_scroll.scroll)
+            for child in widget.winfo_children():
+                bind_summary_scroll(child)
+        bind_summary_scroll(summary)
+        def wrap_summary(event):
+            for child in summary.winfo_children():
+                if isinstance(child, ttk.Label) and child.cget("wraplength") not in ("", 0, "0"):
+                    child.configure(wraplength=max(140, event.width - 48))
+        summary.bind("<Configure>", wrap_summary)
 
         monitor = self._page("monitor")
         tools = ttk.Frame(monitor)
@@ -244,6 +270,7 @@ class WorkspaceLayout:
         raw.grid(row=4, column=0, sticky="ew", pady=8)
         self.custom_command = tk.Text(raw.body, height=3, width=1, font=("Consolas", 10), wrap="word")
         self.custom_command.grid(row=0, column=0, sticky="ew")
+        self.custom_command.bind("<Control-Return>", lambda event: (self.run_custom_command(), "break")[-1])
         self.custom_run_button = ttk.Button(raw.body, text="Run command", command=self.run_custom_command)
         self.custom_run_button.grid(row=1, column=0, sticky="e", pady=8)
 
@@ -365,7 +392,8 @@ class WorkspaceLayout:
         self.recent_query = tk.StringVar()
         ttk.Label(toolbar, text="Search history", style="Card.TLabel").pack(side="left", padx=(0, 8))
         ttk.Entry(toolbar, textvariable=self.recent_query, width=28).pack(side="left")
-        self.recent_query.trace_add("write", lambda *args: self._populate_recent_table(expand_matches=True, reset_page=True))
+        self.recent_search = DebouncedCall(self, lambda: self._populate_recent_table(expand_matches=True, reset_page=True))
+        self.recent_query.trace_add("write", self.recent_search.trigger)
         ttk.Button(toolbar, text="Refresh", command=self.refresh_recent_runs).pack(side="right")
         self.recent_collapse_button = ttk.Button(toolbar, text="Collapse all", command=self.collapse_recent_runs)
         self.recent_collapse_button.pack(side="right", padx=8)
@@ -378,7 +406,7 @@ class WorkspaceLayout:
             button = ttk.Radiobutton(categories, text=label, variable=self.recent_scope, value=value, style="History.TRadiobutton")
             button.pack(side="left", padx=(0, 6))
             self.recent_scope_buttons[value] = button
-        self.recent_scope.trace_add("write", lambda *args: self._populate_recent_table(expand_matches=True, reset_page=True))
+        self.recent_scope.trace_add("write", lambda *args: self._recent_scope_changed())
         self.recent_table = ttk.Treeview(card, columns=("model", "dataset", "status", "date"),
                                         displaycolumns=("dataset", "status", "date"), show="tree headings", selectmode="extended")
         self.recent_table.heading("#0", text="Session / comparison / translation")
@@ -390,6 +418,7 @@ class WorkspaceLayout:
         scroll = ttk.Scrollbar(card, orient="vertical", command=self.recent_table.yview)
         scroll.grid(row=2, column=1, sticky="ns")
         self.recent_table.configure(yscrollcommand=scroll.set)
+        self.remember_columns(self.recent_table, "recent")
         self.recent_table.tag_configure("Completed", foreground=COLORS["accent"])
         self.recent_table.tag_configure("Failed", foreground=COLORS["danger"])
         self.recent_table.tag_configure("Needs attention", foreground=COLORS["warning"])
@@ -440,6 +469,7 @@ class WorkspaceLayout:
         tree_frame.grid(row=2, column=0, sticky="nsew")
         self.files = ttk.Treeview(tree_frame, show="tree", selectmode="browse")
         self.files.column("#0", width=270, minwidth=160)
+        self.remember_columns(self.files, "project_files")
         scrollbar = ttk.Scrollbar(tree_frame, orient="vertical", command=self.files.yview)
         self.files.configure(yscrollcommand=scrollbar.set)
         self.files.grid(row=0, column=0, sticky="nsew")
@@ -493,7 +523,7 @@ class WorkspaceLayout:
             choices = ("Compare models",) if name == "compare" else MODEL_WORKFLOWS if name == "models" else RUN_WORKFLOWS
             self.workflow_choice.configure(values=choices)
             if change_workflow and self.preset.get() not in choices:
-                self.preset.set(choices[0])
+                self.preset.set(self.page_workflows.get(name, choices[0]))
                 self._preset_changed()
         if name in {"results", "files"}:
             if name == "files" and self.viewer_expanded:
@@ -517,6 +547,9 @@ class WorkspaceLayout:
             self.viewer.select(self.welcome)
 
     def _workflow_ready(self):
+        if self.primary_layout_timer:
+            self.after_cancel(self.primary_layout_timer)
+            self.primary_layout_timer = None
         if self.summary_timer:
             self.after_cancel(self.summary_timer)
             self.summary_timer = None
@@ -525,7 +558,8 @@ class WorkspaceLayout:
         for widget in self.prompt_host.winfo_children():
             widget.destroy()
         self.primary_host.columnconfigure(0, weight=1)
-        compact = self.preset.get() == "Run benchmark"
+        compact = self.preset.get() == "Run benchmark" and self.form_scroll.canvas.winfo_width() >= 650
+        self.primary_compact = compact
         self.primary_host.columnconfigure(1, weight=1 if compact else 0)
         self.primary_lists = {}
         self.primary_labels = {}
@@ -588,6 +622,24 @@ class WorkspaceLayout:
             self.controls.select(self.controls.tabs()[-1])
         self._update_configuration()
 
+    def _primary_layout_changed(self, event):
+        compact = self.preset.get() == "Run benchmark" and event.width >= 650
+        if self.primary_layout_timer:
+            self.after_cancel(self.primary_layout_timer)
+            self.primary_layout_timer = None
+        if compact != self.primary_compact:
+            self.primary_layout_timer = self.after(100, self._refresh_primary_layout)
+
+    def _refresh_primary_layout(self):
+        self.primary_layout_timer = None
+        if self.controls is not None:
+            self._workflow_ready()
+
+    def _wrap_prompt_explanations(self, event):
+        for child in self.prompt_host.winfo_children():
+            if isinstance(child, ttk.Label) and child.grid_info().get("column") == 1:
+                child.configure(wraplength=max(100, event.width - 225))
+
     def _remove_primary_input(self, option):
         listing, picker = self.primary_lists[option], self.controls.pickers[option]
         picker.listbox.selection_clear(0, "end")
@@ -597,18 +649,15 @@ class WorkspaceLayout:
 
     def _prompts_changed(self):
         selected = [alias for alias, variable in self.prompt_variables.items() if variable.get()]
-        if not selected:
-            field = self.controls.value_fields["--instructions"]
-            field.empty_override = True
-            field.variable.set("")
-            return
-        self.controls.variables["--instructions"].set(shlex.join(selected))
+        self.controls.set_instruction_selection(selected)
 
     def _effective_value(self, option):
         value = self.controls.get().get(option)
         return value if value not in (None, "", []) else self.controls.defaults.get(option)
 
     def _update_configuration(self):
+        if self.summary_timer:
+            self.after_cancel(self.summary_timer)
         self.summary_timer = None
         if self.controls is None or not hasattr(self, "primary_labels"):
             return
@@ -629,23 +678,7 @@ class WorkspaceLayout:
             option = "model" if "model" in self.controls.value_fields else "--model"
             self.primary_model.configure(style=self.controls.value_fields[option].widget.cget("style"))
         instructions = self._effective_value("--instructions")
-        if isinstance(instructions, str):
-            try:
-                selected = shlex.split(instructions)
-            except ValueError:
-                selected = []
-        elif isinstance(instructions, (list, tuple)):
-            selected = list(instructions)
-        else:
-            selected = list(PROMPTS)
-        if self.preset.get() == "Run benchmark" and isinstance(instructions, DefaultHint):
-            selected = list(PROMPTS)
-        import prompts
-        selected = [alias if alias in prompts.INSTRUCTION_PRESETS else next((key for key, preset in prompts.INSTRUCTION_PRESETS.items()
-                    if preset.text == getattr(prompts, alias, None)), alias) for alias in selected]
-        field = self.controls.value_fields.get("--instructions")
-        if field is not None and field.empty_override:
-            selected = []
+        selected = self.controls.instruction_selection() if "--instructions" in self.controls.value_fields else []
         for alias, variable in self.prompt_variables.items():
             variable.set(alias in selected)
         count, normal, injection, limited = 0, 0, 0, False
@@ -696,8 +729,14 @@ class WorkspaceLayout:
         self.summary_hint.set("Automatic model defaults are retained until you edit a field." if self.preset.get() == "Run benchmark" else PRESETS[self.preset.get()][2])
         manager = self.preset.get() in MODEL_WORKFLOWS
         self.summary_title.configure(text="Model action" if manager else "Run summary")
+        translate_only = bool(self._effective_value("--translate-only"))
+        validation_only = self.preset.get() == "Validate experiment (dry run)" or bool(self._effective_value("--dry-run"))
         for widget in (self.evaluation_title, self.evaluation_tags):
-            widget.grid_remove() if manager or self.preset.get() in {"Export HTML", "List instructions"} else widget.grid()
+            widget.grid_remove() if manager or translate_only or validation_only or self.preset.get() in {"Export HTML", "List instructions"} else widget.grid()
+        if translate_only:
+            self.summary_hint.set("Translation only. Use Score workflow to evaluate the saved output later.")
+        elif validation_only:
+            self.summary_hint.set("Configuration validation only. No translation requests will be sent.")
         if manager:
             model = self._effective_value("model")
             label = model.text if isinstance(model, DefaultHint) else friendly_model(model) if model else "All downloaded / loaded models"
@@ -714,6 +753,8 @@ class WorkspaceLayout:
         self.summary_timer = self.after(120, self._update_configuration)
 
     def refresh_recent_runs(self):
+        pending_search = self.recent_search.pending
+        self.recent_search.cancel()
         self.recent_runs, ignored = discover_recent_runs(self.workspace / "results")
         self.recent_comparisons, comparison_ignored = discover_recent_comparisons(self.workspace / "results", self.recent_runs)
         records = {run.identity: run for comparison in self.recent_comparisons for run in comparison.runs}
@@ -722,7 +763,12 @@ class WorkspaceLayout:
         self.recent_automations, automation_ignored = discover_recent_automations(
             self.workspace / "results", self.history_runs, self.recent_comparisons)
         self.recent_ignored = ignored + comparison_ignored + automation_ignored
-        self._populate_recent_table()
+        self.history_cache = {}
+        self._populate_recent_table(reset_page=pending_search, expand_matches=pending_search)
+
+    def _recent_scope_changed(self):
+        self.recent_search.cancel()
+        self._populate_recent_table(expand_matches=True, reset_page=True)
 
     def _populate_recent_table(self, *, expand_matches=False, reset_page=False):
         if not hasattr(self, "recent_table"):
@@ -733,8 +779,10 @@ class WorkspaceLayout:
         self.recent_table.delete(*self.recent_table.get_children())
         self.recent_nodes = {}
         query = self.recent_query.get().strip()
-        roots = search_history(build_history(self.recent_scope.get(), self.recent_automations,
-                                             self.recent_comparisons, self.history_runs), query)
+        scope = self.recent_scope.get()
+        if scope not in self.history_cache:
+            self.history_cache[scope] = build_history(scope, self.recent_automations, self.recent_comparisons, self.history_runs)
+        roots = search_history(self.history_cache[scope], query)
         total = len(roots)
         self.recent_page_count = max(1, (total + HISTORY_PAGE_SIZE - 1) // HISTORY_PAGE_SIZE)
         self.recent_page = 0 if reset_page else max(0, min(self.recent_page, self.recent_page_count - 1))
@@ -912,9 +960,7 @@ class WorkspaceLayout:
     def run_custom_command(self):
         if self.awaiting_exit:
             return
-        self.command.delete("1.0", "end")
-        self.command.insert("1.0", self.custom_command.get("1.0", "end-1c"))
-        self.run_command()
+        self._execute_command(self.custom_command.get("1.0", "end-1c").strip())
 
     def _clear_terminal(self):
         from src.desktop_gui import replace_text

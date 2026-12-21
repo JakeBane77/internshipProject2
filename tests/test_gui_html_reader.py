@@ -23,7 +23,7 @@ class HTMLReaderFallbackTests(unittest.TestCase):
             source = "<h1>Results Ąžuolas</h1><script>window.test=4</script>"
             path.write_text(source, encoding="utf-8")
             try:
-                app = BenchmarkApp(directory)
+                app = BenchmarkApp(directory, preferences_path=Path(directory) / "gui-prefs.json")
             except tk.TclError as error:
                 self.skipTest(f"Tk display unavailable: {error}")
             try:
@@ -55,7 +55,7 @@ folder = Path(sys.argv[1])
 os.environ['WEBVIEW2_USER_DATA_FOLDER'] = str(folder / 'browser-profile')
 path = folder / 'report.html'
 path.write_text('<meta charset="utf-8"><title>Cold reader</title><p>HTML</p>', encoding='utf-8')
-app = BenchmarkApp(folder)
+app = BenchmarkApp(folder, preferences_path=Path(folder) / "gui-prefs.json")
 ticks, callbacks = [], []
 app.report_callback_exception = lambda *error: callbacks.append(error)
 app.tk.createcommand('native_probe', lambda: ticks.append('probe'))
@@ -121,7 +121,7 @@ class NativeHTMLReaderTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         try:
-            self.app = BenchmarkApp(self.root)
+            self.app = BenchmarkApp(self.root, preferences_path=Path(self.root) / "gui-prefs.json")
         except tk.TclError as error:
             self.skipTest(f"Tk display unavailable: {error}")
         self.addCleanup(self.app.destroy)

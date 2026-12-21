@@ -127,7 +127,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
                     "sources": [{"path": str(report)} for report in (reports if index == 0 else reports[:1])]}), encoding="utf-8")
                 (path.parent / "report.html").write_text("<html></html>", encoding="utf-8")
                 comparisons.append(path)
-            app = BenchmarkApp(root)
+            app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             errors = []
             app.report_callback_exception = lambda *error: errors.append(error)
             try:
@@ -161,15 +161,18 @@ class WorkspaceNavigationTests(unittest.TestCase):
                 self.assertFalse(app.recent_table.item(children[0], "open"))
                 app.recent_next_button.invoke()
                 app.recent_query.set("model24")
+                app.recent_search.flush()
                 self.assertEqual(app.recent_page, 0)
                 self.assertEqual(app.recent_table.get_children(), (first,))
                 self.assertEqual(app.recent_page_label.get(), "Page 1 of 1")
                 app.recent_query.set("absent")
+                app.recent_search.flush()
                 self.assertEqual(app.recent_table.get_children(), ())
                 self.assertEqual(app.recent_page_range.get(), "No matching items")
                 self.assertIn("disabled", app.recent_previous_button.state())
                 self.assertIn("disabled", app.recent_next_button.state())
                 app.recent_query.set("")
+                app.recent_search.flush()
                 app.recent_next_button.invoke()
                 app.recent_scope_buttons["translations"].invoke()
                 self.assertEqual(app.recent_page, 0)
@@ -217,7 +220,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
             empty = root / "results" / "automated_empty" / "automation.json"
             empty.parent.mkdir()
             empty.write_text(json.dumps({"status": "failed", "created_at_utc": "2026-12-18T11:00:00Z"}), encoding="utf-8")
-            app = BenchmarkApp(root)
+            app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             errors = []
             app.report_callback_exception = lambda *error: errors.append(error)
             try:
@@ -248,6 +251,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
                 self.assertTrue(all(len(app.recent_table.get_children(item)) == 2 for item in app.recent_table.get_children()))
                 app.recent_scope_buttons["all"].invoke()
                 app.recent_query.set("final check")
+                app.recent_search.flush()
                 self.assertTrue(app.recent_table.exists(session_id))
                 self.assertTrue(app.recent_table.exists(comparison_id))
                 self.assertTrue(all(record.report.name == "02_final_check.csv" for record in app.recent_nodes.values()
@@ -257,6 +261,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
                 app.refresh_recent_runs()
                 self.assertFalse(any(app.recent_table.item(item, "open") for item in app.recent_nodes))
                 app.recent_query.set("")
+                app.recent_search.flush()
                 app.recent_table.selection_set(leaf_id)
                 with patch.object(app, "open_file") as open_file:
                     app.open_selected_run()
@@ -280,7 +285,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
             html.write_text("<html><body>Report</body></html>", encoding="utf-8")
             csv = root / "table.csv"
             csv.write_text("source,prediction\nHello,Labas\n", encoding="utf-8")
-            app = BenchmarkApp(root)
+            app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             try:
                 app.open_file(csv, page="files")
                 with patch("src.gui_html_reader.create_native_view", side_effect=ImportError("missing renderer")):
@@ -317,7 +322,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
         from src.desktop_gui import BenchmarkApp
 
         with tempfile.TemporaryDirectory() as directory:
-            app = BenchmarkApp(directory)
+            app = BenchmarkApp(directory, preferences_path=Path(directory) / "gui-prefs.json")
             errors = []
             app.report_callback_exception = lambda *error: errors.append(error)
             try:
@@ -379,7 +384,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
                 (path.parent / "report.html").write_text("<html></html>", encoding="utf-8")
                 (path.parent / "segments.csv").write_text("model,source\nEuroLLM,Hello\n", encoding="utf-8")
                 comparisons.append(path)
-            app = BenchmarkApp(root)
+            app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             errors = []
             app.report_callback_exception = lambda *error: errors.append(error)
             try:
@@ -416,8 +421,10 @@ class WorkspaceNavigationTests(unittest.TestCase):
                 self.assertEqual(app.recent_table.get_children(), ())
                 app.recent_scope_buttons["all"].invoke()
                 app.recent_query.set("absent")
+                app.recent_search.flush()
                 self.assertEqual(app.recent_table.get_children(), ())
                 app.recent_query.set("")
+                app.recent_search.flush()
                 app.recent_table.item(parent, open=True)
                 app.recent_collapse_button.invoke()
                 self.assertFalse(any(app.recent_table.item(item, "open") for item in app.recent_nodes))
@@ -446,7 +453,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
                 (folder / "report.json").write_text(json.dumps({"model": model, "input_file": "data/sample.csv", "status": "completed",
                     "created_at_utc": f"2026-12-18T09:38:0{index}+00:00"}), encoding="utf-8")
             try:
-                app = BenchmarkApp(root)
+                app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             except tk.TclError as error:
                 self.skipTest(f"Tk display unavailable: {error}")
             errors = []
@@ -477,15 +484,20 @@ class WorkspaceNavigationTests(unittest.TestCase):
                 self.assertEqual(len(app.recent_table.get_children()), 2)
                 self.assertEqual(len(run_ids()), 2)
                 app.recent_query.set("EUROLLM")
+                app.recent_search.flush()
                 self.assertEqual(len(run_ids()), 1)
                 app.recent_query.set("Failed")
+                app.recent_search.flush()
                 self.assertEqual(app.recent_table.get_children(), ())
                 app.recent_query.set("EUROLLM")
+                app.recent_search.flush()
                 app.refresh_recent_runs()
                 self.assertEqual(len(run_ids()), 1)
                 app.recent_query.set("Qwen")
+                app.recent_search.flush()
                 self.assertEqual(len(run_ids()), 1)
                 app.recent_query.set("")
+                app.recent_search.flush()
                 app.recent_table.selection_set(app.recent_table.get_children())
                 app.compare_selected_runs()
                 app.update()
@@ -517,7 +529,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
                       "002,qwen,Goodbye,Viso,Viso,0.9,2,stop,hash-a\n"
                       "003,euro,Hello,Labas,Labas,0.95,3,length,hash-b\n")
             path.write_text(source, encoding="utf-8", newline="")
-            app = BenchmarkApp(root)
+            app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             try:
                 app.open_file(path)
                 tab = app.current_tab()
@@ -534,12 +546,14 @@ class WorkspaceNavigationTests(unittest.TestCase):
                 self.assertEqual(tab.table.get_children(), ("1",))
                 self.assertIn("1 of 3", tab.row_count.get())
                 tab.row_query.set("Hello")
+                tab.row_search.flush()
                 self.assertEqual(tab.table.get_children(), ())
                 filters.remove(filters.conditions[0])
                 self.assertEqual(tab.table.get_children(), ("0",))
                 filters.clear()
                 self.assertEqual(tab.table.get_children(), ("0", "2"))
                 tab.row_query.set("")
+                tab.row_search.flush()
                 self.assertEqual(tab.table.get_children(), ("0", "1", "2"))
                 filters.select_column("5")
                 filters.operator.set("At least")
@@ -560,7 +574,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
             path = root / "segments.csv"
             path.write_text(source, encoding="utf-8", newline="")
             try:
-                app = BenchmarkApp(root)
+                app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             except tk.TclError as error:
                 self.skipTest(f"Tk display unavailable: {error}")
             try:
@@ -574,8 +588,10 @@ class WorkspaceNavigationTests(unittest.TestCase):
                 self.assertEqual(tab.table.set("0", "6"), "1.23")
                 self.assertEqual(path.read_text(encoding="utf-8"), source)
                 tab.row_query.set("not present")
+                tab.row_search.flush()
                 self.assertEqual(tab.table.get_children(), ())
                 tab.row_query.set("Hello")
+                tab.row_search.flush()
                 self.assertEqual(len(tab.table.get_children()), 1)
                 report = root / "report.html"
                 report.write_text("<html><body>Benchmark report</body></html>", encoding="utf-8")

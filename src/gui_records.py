@@ -202,7 +202,7 @@ def discover_recent_comparisons(results, runs):
             sources = data.get("sources")
             if not isinstance(sources, list) or not sources:
                 raise ValueError("No comparison sources")
-            members = {}
+            members, saved_statuses = {}, []
             for index, source in enumerate(sources, 1):
                 raw_path = source.get("path")
                 if not isinstance(raw_path, str) or not raw_path:
@@ -235,8 +235,9 @@ def discover_recent_comparisons(results, runs):
                                         "Unavailable", _started(source.get("created_at_utc"), stat.st_mtime),
                                         resumable=False)
                 members.setdefault(run.identity, run)
+                saved_statuses.append(status_label(source["status"]) if source.get("status") else run.status)
             status = "Completed" if (path.parent / "report.html").is_file() and all(
-                run.status == "Completed" for run in members.values()) else "Needs attention"
+                value == "Completed" for value in saved_statuses) else "Needs attention"
             records.append(RecentComparison(path.resolve(), _started(data.get("created_at_utc"), stat.st_mtime),
                                             tuple(members.values()), status))
         except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
@@ -381,6 +382,10 @@ def column_label(header):
 
 
 def display_cell(header, value):
+    normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", header).lower()
+    normalized = re.sub(r"[^a-z0-9]+", "_", normalized).strip("_")
+    if re.search(r"(?:^|_)(?:id|ids|uuid|guid|hash|sha256|signature|fingerprint|key)$", normalized):
+        return value
     if header.lower() == "model":
         return friendly_model(value)
     if header.lower() == "status":

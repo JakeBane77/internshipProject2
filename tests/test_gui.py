@@ -356,7 +356,7 @@ class DesktopIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             try:
-                app = BenchmarkApp(root)
+                app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             except tk.TclError as error:
                 self.skipTest(f"Tk display unavailable: {error}")
             callbacks = []
@@ -433,7 +433,7 @@ class DesktopIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             try:
-                app = BenchmarkApp(root)
+                app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             except tk.TclError as error:
                 self.skipTest(f"Tk display unavailable: {error}")
             callbacks = []
@@ -503,7 +503,7 @@ class DesktopIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             try:
-                app = BenchmarkApp(root)
+                app = BenchmarkApp(root, preferences_path=Path(root) / "gui-prefs.json")
             except tk.TclError as error:
                 self.skipTest(f"Tk display unavailable: {error}")
             callbacks = []

@@ -14,10 +14,12 @@ from src.gui_workflow_controls import DefaultField, WorkflowControls
 from src.gui_defaults import DefaultHint
 from src.gui_workflows import WORKFLOW_FORMS
 from src.gui_html_reader import HTMLReader
-from src.gui_shell import WorkspaceLayout
+from src.gui_shell import MODEL_WORKFLOWS, RUN_WORKFLOWS, WorkspaceLayout
 from src.gui_records import column_label, default_columns, display_cell, friendly_model
 from src.design_system import COLORS
 from src.gui_table_filters import ColumnFilters
+from src.gui_preferences import GuiPreferences, csv_column_key
+from src.gui_search import DebouncedCall
 
 
 FILE_TYPES = [("Output and data files", "*.txt *.csv *.json *.html *.htm *.md *.log"), ("All files", "*.*")]
@@ -82,6 +84,7 @@ class FileTab(ttk.Frame):
                 sample_width = max([len(title)] + [len(row[index].split("\n")[0]) for row in preview.rows[:30] if index < len(row)])
                 numeric = any(part in title.lower() for part in ("score", "comet", "bleu", "chrf", "seconds"))
                 tree.column(key, width=100 if numeric else max(100, min(300, sample_width * 8 + 25)), stretch=False)
+            self.winfo_toplevel().remember_columns(tree, csv_column_key(preview.columns))
             search_rows, display_rows = [], []
             for index, row in enumerate(preview.rows):
                 values = [display_cell(preview.columns[position], value) for position, value in enumerate(row)]
@@ -101,6 +104,7 @@ class FileTab(ttk.Frame):
             ttk.Entry(tools, textvariable=self.row_query, width=28).pack(side="left", fill="x", expand=True)
 
             def filter_rows(*args):
+                self.row_search.cancel()
                 query = self.row_query.get().casefold()
                 matches = [str(index) for index, text in enumerate(search_rows) if query in text
                            and self.column_filters.matches(display_rows[index], preview.rows[index])]
@@ -115,7 +119,8 @@ class FileTab(ttk.Frame):
             self.column_filters.set_suggestions(display_rows)
             for key in columns:
                 tree.heading(key, command=lambda column=key: self.column_filters.select_column(column))
-            self.row_query.trace_add("write", filter_rows)
+            self.row_search = DebouncedCall(self, filter_rows)
+            self.row_query.trace_add("write", self.row_search.trigger)
             footer = ttk.Frame(table, padding=(8, 3))
             footer.grid(row=4, column=0, columnspan=2, sticky="ew")
             self.row_count = tk.StringVar(value=f"{len(preview.rows):,} preview rows · Double-click a row for exact values.")
@@ -154,17 +159,35 @@ class FileTab(ttk.Frame):
             note.grid(row=2, column=0, sticky="ew")
             self.bind("<Configure>", lambda event: note.configure(wraplength=max(200, event.width - 30)))
 
+    def destroy(self):
+        if hasattr(self, "row_search"):
+            self.row_search.cancel()
+        if hasattr(self, "table"):
+            self.winfo_toplevel().capture_columns(self.table)
+        super().destroy()
+
 
 class BenchmarkApp(WorkspaceLayout, tk.Tk):
-    def __init__(self, workspace=ROOT):
+    def __init__(self, workspace=ROOT, *, preferences_path=None):
         if os.name == "nt":
             # Keep fonts and window dimensions sharp on scaled Windows displays.
             import ctypes
             ctypes.windll.user32.SetProcessDPIAware()
         super().__init__()
+        self.preferences = GuiPreferences(preferences_path)
+        self.column_tables = {}
+        self.workflow_drafts = {}
+        self.page_workflows = {"run": "Run benchmark", "compare": "Compare models", "models": "List models"}
+        self.switching_workflow = False
+        self.last_built_command = ""
         self.title("Translation Benchmark · Workspace")
-        width = min(1500, self.winfo_screenwidth() - 80)
-        height = min(1020, self.winfo_screenheight() - 100)
+        saved_window = self.preferences.window()
+        width = min(saved_window.get("width", 1500), self.winfo_screenwidth() - 80)
+        height = min(saved_window.get("height", 1020), self.winfo_screenheight() - 100)
+        width, height = max(min(1080, self.winfo_screenwidth() - 80), width), max(min(720, self.winfo_screenheight() - 100), height)
+        self.normal_window_size = (width, height)
+        self.window_maximized = bool(saved_window.get("maximized"))
+        self.restore_maximized = self.window_maximized
         position_x = max(0, (self.winfo_screenwidth() - width) // 2)
         position_y = max(0, (self.winfo_screenheight() - height) // 2 - 25)
         self.geometry(f"{width}x{height}+{position_x}+{position_y}")
@@ -199,6 +222,64 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
         self.bind("<Control-Return>", lambda event: self.run_command())
         self.bind("<F5>", lambda event: self.refresh_files())
         self.poll_timer = self.after(60, self._poll)
+        self.bind("<Configure>", self._window_configured, add=True)
+        self.window_restore_timer = self.after_idle(self._restore_maximized)
+
+    def _restore_maximized(self):
+        self.window_restore_timer = None
+        if self.restore_maximized:
+            try:
+                self.state("zoomed")
+            except tk.TclError:
+                try:
+                    self.attributes("-zoomed", True)
+                except tk.TclError:
+                    pass
+
+    def _window_configured(self, event):
+        if event.widget is not self:
+            return
+        state = self.state()
+        if self._is_maximized():
+            self.window_maximized = True
+        elif state == "normal":
+            self.window_maximized = False
+            self.normal_window_size = (event.width, event.height)
+
+    def _is_maximized(self):
+        if self.state() == "zoomed":
+            return True
+        if os.name != "nt":
+            try:
+                return self.tk.getboolean(self.attributes("-zoomed"))
+            except tk.TclError:
+                pass
+        return False
+
+    def remember_columns(self, tree, key):
+        self.column_tables[tree] = key
+        for column, width in self.preferences.column_widths(key).items():
+            if column == "#0" or column in tree.cget("columns"):
+                tree.column(column, width=width)
+        tree.bind("<ButtonRelease-1>", lambda event: self.capture_columns(tree), add=True)
+        tree.bind("<Destroy>", lambda event: self.column_tables.pop(tree, None) if event.widget is tree else None, add=True)
+
+    def capture_columns(self, tree):
+        key = self.column_tables.get(tree)
+        if key and tree.winfo_exists():
+            columns = ("#0", *tree.cget("columns"))
+            self.preferences.set_columns(key, {column: int(tree.column(column, "width")) for column in columns})
+
+    def _save_preferences(self):
+        for tree in list(self.column_tables):
+            self.capture_columns(tree)
+        state = self.state()
+        maximized = self._is_maximized()
+        if state == "normal" and not maximized:
+            self.normal_window_size = (self.winfo_width(), self.winfo_height())
+        self.preferences.data["window"] = {"width": self.normal_window_size[0], "height": self.normal_window_size[1],
+                                           "maximized": maximized or state == "iconic" and self.window_maximized}
+        self.preferences.save()
 
 
     def _menu(self):
@@ -221,25 +302,45 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
 
 
     def _preset_changed(self, event=None):
-        self.help_text.set(PRESETS[self.preset.get()][2])
+        self.switching_workflow = True
         if self.controls is not None:
-            self.controls.destroy()
-            self.controls = None
-        self.extra_field.reset()
-        self.controls = WorkflowControls(self.workflow_host, self.preset.get(), self._initial_directory, self._settings_changed)
+            self.workflow_drafts[self.controls.name] = {
+                "controls": self.controls, "extra": self.extra_field.variable.get(),
+                "manual": self.command.get("1.0", "end-1c") if self.command.get("1.0", "end-1c") != self.last_built_command else None}
+            self.controls.grid_remove()
+        name = self.preset.get()
+        for page, choices in (("run", RUN_WORKFLOWS), ("compare", ("Compare models",)), ("models", MODEL_WORKFLOWS)):
+            if name in choices:
+                self.page_workflows[page] = name
+        self.help_text.set(PRESETS[self.preset.get()][2])
+        draft = self.workflow_drafts.get(name)
+        self.controls = draft["controls"] if draft else WorkflowControls(
+            self.workflow_host, name, self._initial_directory, lambda: self._workflow_settings_changed(name))
+        self.extra_field.variable.set(draft["extra"] if draft else self.extra_field.default.text)
+        self.controls.refresh_defaults()
         if self.controls.tabs():
             self.controls.grid(row=0, column=0, sticky="ew")
         self.run_button.configure(text="Start benchmark" if self.preset.get() == "Run benchmark" else WORKFLOW_FORMS[self.preset.get()].run_label)
         self.settings_visible = self.advanced_disclosure.opened
         self.build_command(show_error=False)
+        if draft and draft["manual"] is not None:
+            self.command.delete("1.0", "end")
+            self.command.insert("1.0", draft["manual"])
         self._workflow_ready()
+        self.switching_workflow = False
+
+    def _workflow_settings_changed(self, name):
+        if self.controls is not None and self.controls.name == name:
+            self._settings_changed()
+        elif name in self.workflow_drafts:
+            self.workflow_drafts[name]["manual"] = None
 
 
 
 
 
     def _settings_changed(self):
-        if self.controls is not None:
+        if self.controls is not None and not self.switching_workflow:
             self.build_command(show_error=False)
             self._schedule_configuration_update()
 
@@ -255,10 +356,12 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
                 command += " " + self.extra_field.get().strip()
             self.command.delete("1.0", "end")
             self.command.insert("1.0", command)
+            self.last_built_command = command
             self.validation.set("")
             return True
         except ValueError as error:
             self.command.delete("1.0", "end")
+            self.last_built_command = ""
             self.validation.set(str(error))
             if show_error:
                 messagebox.showerror("Cannot build command", str(error), parent=self)
@@ -369,7 +472,7 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
         self.clipboard_append(path)
 
     def show_results(self):
-        self.show_page("recent")
+        self.show_page("results")
 
     def choose_file(self):
         path = filedialog.askopenfilename(parent=self, initialdir=self._initial_directory(), filetypes=FILE_TYPES)
@@ -451,9 +554,11 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
             self.progress.stop()
 
     def run_command(self):
+        self._execute_command(self.command.get("1.0", "end-1c").strip())
+
+    def _execute_command(self, command):
         if self.awaiting_exit or self.closing:
             return
-        command = self.command.get("1.0", "end-1c").strip()
         try:
             cwd = Path(self.cwd.get()).expanduser().resolve()
             self.session.start(command, cwd)
@@ -566,7 +671,10 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
             self.destroy()
 
     def destroy(self):
-        for attribute in ("poll_timer", "filter_timer", "layout_timer", "summary_timer"):
+        self._save_preferences()
+        if hasattr(self, "recent_search"):
+            self.recent_search.cancel()
+        for attribute in ("poll_timer", "filter_timer", "layout_timer", "summary_timer", "window_restore_timer", "primary_layout_timer"):
             timer = getattr(self, attribute, None)
             if timer:
                 self.after_cancel(timer)
