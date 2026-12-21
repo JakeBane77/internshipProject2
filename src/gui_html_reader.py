@@ -12,14 +12,20 @@ from pathlib import Path
 from tkinter import ttk
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
+from src.design_system import report_css
 
 
 STATUS_SCRIPT = r"""
 (() => {
   const notify = data => window.__benchmark_reader_status(data).catch(() => {});
-  window.addEventListener('DOMContentLoaded', () => notify({
-    kind: 'loaded', title: document.title, url: location.href
-  }), {once: true});
+  window.addEventListener('DOMContentLoaded', () => {
+    if (document.getElementById('review-dashboard')) {
+      const style = document.createElement('style');
+      style.textContent = __DESKTOP_DESIGN_CSS__;
+      document.head.append(style);
+    }
+    notify({kind: 'loaded', title: document.title, url: location.href});
+  }, {once: true});
   window.addEventListener('hashchange', () => notify({kind: 'location', url: location.href}));
   document.addEventListener('click', event => {
     const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
@@ -169,7 +175,8 @@ class HTMLReader(ttk.Frame):
             self.browser = create_native_view(self.host)
             self.browser.grid(row=0, column=0, sticky="nsew")
             self.browser.bindjs("__benchmark_reader_status", self._receive)
-            self.browser.init(STATUS_SCRIPT.replace("__OPEN_ARTIFACTS__", "true" if on_open_file else "false"))
+            script = STATUS_SCRIPT.replace("__OPEN_ARTIFACTS__", "true" if on_open_file else "false")
+            self.browser.init(script.replace("__DESKTOP_DESIGN_CSS__", json.dumps(report_css())))
             self._install_focus_fix()
             self.home()
             self.poll_timer = self.after(60, self._poll)

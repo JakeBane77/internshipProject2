@@ -14,6 +14,10 @@ from src.gui_workflow_controls import DefaultField, WorkflowControls
 from src.gui_defaults import DefaultHint
 from src.gui_workflows import WORKFLOW_FORMS
 from src.gui_html_reader import HTMLReader
+from src.gui_shell import WorkspaceLayout
+from src.gui_records import column_label, default_columns, display_cell, friendly_model
+from src.design_system import COLORS
+from src.gui_table_filters import ColumnFilters
 
 
 FILE_TYPES = [("Output and data files", "*.txt *.csv *.json *.html *.htm *.md *.log"), ("All files", "*.*")]
@@ -28,7 +32,7 @@ def text_widget(parent, *, terminal=False):
                      undo=False, borderwidth=0, padx=12, pady=10,
                      font=("Consolas", 10), state="disabled", selectbackground="#b7d9ed")
     if terminal:
-        widget.configure(background="#152532", foreground="#e5edf3", insertbackground="white",
+        widget.configure(background=COLORS["navy"], foreground="#e5edf3", insertbackground="white",
                          selectbackground="#345268")
     vertical = ttk.Scrollbar(frame, orient="vertical", command=widget.yview)
     horizontal = ttk.Scrollbar(frame, orient="horizontal", command=widget.xview)
@@ -55,7 +59,11 @@ class FileTab(ttk.Frame):
         self.html_reader = None
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
-        ttk.Label(self, text=str(self.path), padding=(10, 7), foreground="#536879").grid(row=0, column=0, sticky="ew")
+        heading = ttk.Frame(self, padding=(10, 7))
+        heading.grid(row=0, column=0, sticky="ew")
+        record = self.winfo_toplevel()._record_for_path(self.path)
+        ttk.Label(heading, text=f"{record.title}  /  {self.path.name}" if record else self.path.name, style="Muted.TLabel").pack(side="left")
+        ttk.Button(heading, text="Copy file path", command=lambda: self.winfo_toplevel().copy_path(str(self.path))).pack(side="right")
         views = self.views = ttk.Notebook(self)
         views.grid(row=1, column=0, sticky="nsew")
         if preview.kind == "html":
@@ -64,25 +72,57 @@ class FileTab(ttk.Frame):
         if preview.kind == "csv":
             table = ttk.Frame(views)
             table.columnconfigure(0, weight=1)
-            table.rowconfigure(0, weight=1)
+            table.rowconfigure(2, weight=1)
             columns = [str(index) for index in range(len(preview.columns))]
-            tree = ttk.Treeview(table, columns=columns, show="headings", selectmode="browse", height=6)
+            self.default_column_indices = default_columns(preview.columns)
+            tree = self.table = ttk.Treeview(table, columns=columns, displaycolumns=[columns[index] for index in self.default_column_indices], show="headings", selectmode="browse", height=6)
             for key, title in zip(columns, preview.columns):
-                tree.heading(key, text=title)
+                tree.heading(key, text=column_label(title))
                 index = int(key)
                 sample_width = max([len(title)] + [len(row[index].split("\n")[0]) for row in preview.rows[:30] if index < len(row)])
-                tree.column(key, width=max(100, min(280, sample_width * 8 + 25)), stretch=False)
+                numeric = any(part in title.lower() for part in ("score", "comet", "bleu", "chrf", "seconds"))
+                tree.column(key, width=100 if numeric else max(100, min(300, sample_width * 8 + 25)), stretch=False)
+            search_rows, display_rows = [], []
             for index, row in enumerate(preview.rows):
-                tree.insert("", "end", iid=str(index), values=[value.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ↵ ") for value in row])
+                values = [display_cell(preview.columns[position], value) for position, value in enumerate(row)]
+                display_rows.append(values)
+                search_rows.append(" ".join([*row, *values]).casefold())
+                tree.insert("", "end", iid=str(index), values=values)
             vertical = ttk.Scrollbar(table, orient="vertical", command=tree.yview)
             horizontal = ttk.Scrollbar(table, orient="horizontal", command=tree.xview)
             tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
-            tree.grid(row=0, column=0, sticky="nsew")
-            vertical.grid(row=0, column=1, sticky="ns")
-            horizontal.grid(row=1, column=0, sticky="ew")
+            tree.grid(row=2, column=0, sticky="nsew")
+            vertical.grid(row=2, column=1, sticky="ns")
+            horizontal.grid(row=3, column=0, sticky="ew")
+            tools = ttk.Frame(table, padding=(8, 6))
+            tools.grid(row=0, column=0, columnspan=2, sticky="ew")
+            self.row_query = tk.StringVar()
+            ttk.Label(tools, text="Search rows").pack(side="left", padx=(0, 8))
+            ttk.Entry(tools, textvariable=self.row_query, width=28).pack(side="left", fill="x", expand=True)
+
+            def filter_rows(*args):
+                query = self.row_query.get().casefold()
+                matches = [str(index) for index, text in enumerate(search_rows) if query in text
+                           and self.column_filters.matches(display_rows[index], preview.rows[index])]
+                tree.set_children("", *matches)
+                self.row_count.set(f"{len(matches):,} of {len(preview.rows):,} preview rows · Double-click a row for exact values.")
+
+            labels = [column_label(title) for title in preview.columns]
+            filter_columns = [(key, label if labels.count(label) == 1 else f"{label} (column {index + 1})")
+                              for index, (key, label) in enumerate(zip(columns, labels))]
+            self.column_filters = ColumnFilters(table, filter_columns, filter_rows)
+            self.column_filters.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 6))
+            self.column_filters.set_suggestions(display_rows)
+            for key in columns:
+                tree.heading(key, command=lambda column=key: self.column_filters.select_column(column))
+            self.row_query.trace_add("write", filter_rows)
             footer = ttk.Frame(table, padding=(8, 3))
-            footer.grid(row=2, column=0, columnspan=2, sticky="ew")
-            ttk.Label(footer, text=f"{len(preview.rows):,} preview rows · {len(preview.columns)} columns. Double-click a row for full values.").pack(side="left")
+            footer.grid(row=4, column=0, columnspan=2, sticky="ew")
+            self.row_count = tk.StringVar(value=f"{len(preview.rows):,} preview rows · Double-click a row for exact values.")
+            ttk.Label(footer, textvariable=self.row_count).pack(side="left")
+            self.technical_columns = tk.BooleanVar(value=False)
+            ttk.Checkbutton(tools, text="Technical columns", variable=self.technical_columns,
+                            command=lambda: tree.configure(displaycolumns=columns if self.technical_columns.get() else [columns[index] for index in self.default_column_indices])).pack(side="right", padx=8)
 
             def show_row(event=None):
                 if tree.selection():
@@ -115,7 +155,7 @@ class FileTab(ttk.Frame):
             self.bind("<Configure>", lambda event: note.configure(wraplength=max(200, event.width - 30)))
 
 
-class BenchmarkApp(tk.Tk):
+class BenchmarkApp(WorkspaceLayout, tk.Tk):
     def __init__(self, workspace=ROOT):
         if os.name == "nt":
             # Keep fonts and window dimensions sharp on scaled Windows displays.
@@ -123,10 +163,12 @@ class BenchmarkApp(tk.Tk):
             ctypes.windll.user32.SetProcessDPIAware()
         super().__init__()
         self.title("Translation Benchmark · Workspace")
-        width = min(1380, self.winfo_screenwidth() - 80)
-        height = min(940, self.winfo_screenheight() - 100)
-        self.geometry(f"{width}x{height}")
-        self.minsize(min(1000, width), min(650, height))
+        width = min(1500, self.winfo_screenwidth() - 80)
+        height = min(1020, self.winfo_screenheight() - 100)
+        position_x = max(0, (self.winfo_screenwidth() - width) // 2)
+        position_y = max(0, (self.winfo_screenheight() - height) // 2 - 25)
+        self.geometry(f"{width}x{height}+{position_x}+{position_y}")
+        self.minsize(min(1080, width), min(720, height))
         self.workspace = Path(workspace).resolve()
         self.session = CommandSession()
         self.tabs = {}
@@ -158,22 +200,6 @@ class BenchmarkApp(tk.Tk):
         self.bind("<F5>", lambda event: self.refresh_files())
         self.poll_timer = self.after(60, self._poll)
 
-    def _style(self):
-        style = ttk.Style(self)
-        style.theme_use("clam")
-        self.configure(background="#edf2f5")
-        style.configure(".", font=("Segoe UI", 10), background="#edf2f5", foreground="#203746")
-        style.configure("TButton", padding=(10, 5))
-        style.configure("TEntry", padding=4, fieldbackground="white")
-        style.configure("TCombobox", padding=4)
-        style.configure("Title.TLabel", font=("Segoe UI Semibold", 18), foreground="#143b4f")
-        style.configure("Section.TLabel", font=("Segoe UI Semibold", 11))
-        style.configure("Run.TButton", background="#197a83", foreground="white")
-        style.map("Run.TButton", background=[("active", "#14636b"), ("disabled", "#a4b7bc")])
-        style.configure("Treeview", background="white", fieldbackground="white", rowheight=27, borderwidth=0)
-        style.configure("Treeview.Heading", font=("Segoe UI Semibold", 10), padding=5)
-        style.map("Treeview", background=[("selected", "#d2e8ef")], foreground=[("selected", "#13384b")])
-        style.configure("TNotebook.Tab", padding=(12, 6))
 
     def _menu(self):
         menu = tk.Menu(self)
@@ -192,166 +218,7 @@ class BenchmarkApp(tk.Tk):
         menu.add_command(label="Help", command=self.show_help)
         self.configure(menu=menu)
 
-    def _layout(self):
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
-        header = ttk.Frame(self, padding=(18, 12))
-        header.grid(row=0, column=0, sticky="ew")
-        header.columnconfigure(1, weight=1)
-        ttk.Label(header, text="Translation Benchmark", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(header, textvariable=self.status).grid(row=0, column=1, sticky="e", padx=12)
-        self.progress = ttk.Progressbar(header, mode="indeterminate", length=100)
-        self.progress.grid(row=0, column=2)
-        working = ttk.Frame(header)
-        working.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        working.columnconfigure(1, weight=1)
-        ttk.Label(working, text="Working directory").grid(row=0, column=0, padx=(0, 10))
-        ttk.Entry(working, textvariable=self.cwd).grid(row=0, column=1, sticky="ew")
-        ttk.Button(working, text="Browse…", command=self.choose_cwd).grid(row=0, column=2, padx=(8, 0))
-        panes = ttk.Panedwindow(self, orient="horizontal")
-        panes.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
-        browser = ttk.Frame(panes, padding=(5, 6, 10, 0), width=270)
-        browser.columnconfigure(0, weight=1)
-        browser.rowconfigure(3, weight=1)
-        panes.add(browser, weight=0)
-        toolbar = ttk.Frame(browser)
-        toolbar.grid(row=0, column=0, sticky="ew")
-        ttk.Label(toolbar, text="FILES", style="Section.TLabel").pack(side="left")
-        ttk.Button(toolbar, text="Folder…", command=self.choose_workspace).pack(side="right")
-        filter_row = ttk.Frame(browser)
-        filter_row.grid(row=1, column=0, sticky="ew", pady=8)
-        ttk.Label(filter_row, text="Filter").pack(side="left", padx=(0, 6))
-        entry = ttk.Entry(filter_row, textvariable=self.filter, width=18)
-        entry.pack(side="left", fill="x", expand=True)
-        self.filter_timer = None
-        self.filter.trace_add("write", self._filter_changed)
-        options = ttk.Frame(browser)
-        options.grid(row=2, column=0, sticky="ew", pady=(0, 5))
-        ttk.Checkbutton(options, text="Show hidden folders", variable=self.show_hidden,
-                        command=self.refresh_files).pack(side="left")
-        tree_frame = ttk.Frame(browser)
-        tree_frame.grid(row=3, column=0, sticky="nsew")
-        tree_frame.columnconfigure(0, weight=1)
-        tree_frame.rowconfigure(0, weight=1)
-        self.files = ttk.Treeview(tree_frame, show="tree", selectmode="browse")
-        self.files.column("#0", width=250, minwidth=160)
-        scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.files.yview)
-        horizontal = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.files.xview)
-        self.files.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
-        self.files.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
-        horizontal.grid(row=1, column=0, sticky="ew")
-        self.files.bind("<<TreeviewOpen>>", self._expand_folder)
-        self.files.bind("<<TreeviewSelect>>", self._select_file)
-        self.files.bind("<Button-3>", self._file_menu)
-        file_actions = ttk.Frame(browser)
-        file_actions.grid(row=4, column=0, sticky="ew", pady=8)
-        ttk.Button(file_actions, text="Refresh", command=self.refresh_files).pack(side="left")
-        ttk.Button(file_actions, text="Results", command=self.show_results).pack(side="left", padx=5)
-        ttk.Button(file_actions, text="Open…", command=self.choose_file).pack(side="right")
-        ttk.Label(browser, text="Select a file to preview it.\nRight-click to use a path in a command.", foreground="#536879").grid(row=5, column=0, sticky="w")
-        content = ttk.Frame(panes)
-        content.columnconfigure(0, weight=1)
-        content.rowconfigure(1, weight=1)
-        panes.add(content, weight=1)
-        self._command_panel(content)
-        vertical = self.vertical_panes = ttk.Panedwindow(content, orient="vertical")
-        vertical.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
-        viewer = ttk.Frame(vertical, height=350)
-        viewer.columnconfigure(0, weight=1)
-        viewer.rowconfigure(1, weight=1)
-        vertical.add(viewer, weight=3)
-        tools = ttk.Frame(viewer, padding=(3, 5))
-        tools.grid(row=0, column=0, sticky="ew")
-        ttk.Label(tools, text="FILE VIEWER", style="Section.TLabel").pack(side="left")
-        ttk.Button(tools, text="Close tab", command=self.close_tab).pack(side="right")
-        self.browser_button = ttk.Button(tools, text="Open in browser", command=self.open_in_browser, state="disabled")
-        self.browser_button.pack(side="right", padx=5)
-        ttk.Button(tools, text="Reload", command=self.reload_file).pack(side="right")
-        self.expand_viewer_button = ttk.Button(tools, text="Expand viewer", command=self.toggle_viewer_layout)
-        self.expand_viewer_button.pack(side="right", padx=5)
-        self.viewer = ttk.Notebook(viewer)
-        self.viewer.grid(row=1, column=0, sticky="nsew")
-        self.viewer.bind("<<NotebookTabChanged>>", self._tab_changed)
-        self.welcome = ttk.Frame(self.viewer, padding=24)
-        ttk.Label(self.welcome, text="Explore your experiment files", style="Title.TLabel").pack(anchor="w", pady=(12, 15))
-        ttk.Label(self.welcome, text="Browse datasets, configuration, logs, and reports in the file panel.\n\n"
-                  "TXT / logs     Read and copy text\nCSV                Browse rows and inspect full cell values\n"
-                  "JSON             Read formatted data and original source\nHTML             View rendered reports, readable text, and original source",
-                  justify="left").pack(anchor="w")
-        self.viewer.add(self.welcome, text="Welcome")
-        terminal_frame = self.terminal_pane = ttk.Frame(vertical, height=240)
-        terminal_frame.columnconfigure(0, weight=1)
-        terminal_frame.rowconfigure(1, weight=1)
-        vertical.add(terminal_frame, weight=2)
-        terminal_tools = ttk.Frame(terminal_frame, padding=(3, 5))
-        terminal_tools.grid(row=0, column=0, sticky="ew")
-        ttk.Label(terminal_tools, text="TERMINAL", style="Section.TLabel").pack(side="left")
-        shell_name = "PowerShell" if os.name == "nt" else "sh"
-        ttk.Label(terminal_tools, text=f"  {shell_name} · live stdout + stderr", foreground="#536879").pack(side="left")
-        ttk.Button(terminal_tools, text="Save log…", command=self.save_terminal).pack(side="right")
-        ttk.Button(terminal_tools, text="Clear", command=lambda: replace_text(self.terminal, "")).pack(side="right", padx=5)
-        frame, self.terminal = text_widget(terminal_frame, terminal=True)
-        frame.grid(row=1, column=0, sticky="nsew")
-        input_row = ttk.Frame(terminal_frame)
-        input_row.grid(row=2, column=0, sticky="ew", pady=(6, 0))
-        input_row.columnconfigure(1, weight=1)
-        ttk.Label(input_row, text="Process input").grid(row=0, column=0, padx=(0, 8))
-        self.stdin = ttk.Entry(input_row)
-        self.stdin.grid(row=0, column=1, sticky="ew")
-        self.stdin.bind("<Return>", lambda event: self.send_input())
-        self.send_button = ttk.Button(input_row, text="Send", command=self.send_input, state="disabled")
-        self.send_button.grid(row=0, column=2, padx=(8, 0))
-        self.layout_timer = self.after_idle(self._fit_viewer)
 
-    def _command_panel(self, parent):
-        panel = self.command_panel = ttk.LabelFrame(parent, text="Run a workflow or command", padding=10)
-        panel.grid(row=0, column=0, sticky="ew")
-        panel.columnconfigure(1, weight=1)
-        ttk.Label(panel, text="Workflow").grid(row=0, column=0, sticky="w", padx=(0, 10))
-        preset = ttk.Combobox(panel, textvariable=self.preset, values=list(PRESETS), state="readonly", width=31)
-        preset.grid(row=0, column=1, sticky="ew")
-        preset.bind("<<ComboboxSelected>>", self._preset_changed)
-        self.settings_button = ttk.Button(panel, text="Hide settings", command=self.toggle_workflow_settings)
-        self.settings_button.grid(row=0, column=2, padx=(8, 0))
-        self.settings_visible = True
-        ttk.Button(panel, text="Build command", command=self.build_command).grid(row=0, column=3, padx=(8, 0), sticky="ew")
-        self.workflow_host = ttk.Frame(panel)
-        self.workflow_host.columnconfigure(0, weight=1)
-        self.workflow_host.grid(row=1, column=0, columnspan=4, sticky="ew", pady=5)
-        self.workflow_help = ttk.Label(panel, textvariable=self.help_text, foreground="#536879", wraplength=800)
-        self.workflow_help.grid(row=2, column=0, columnspan=4, sticky="w")
-        advanced = self.advanced = ttk.Frame(panel)
-        advanced.grid(row=3, column=0, columnspan=4, sticky="ew", pady=4)
-        advanced.columnconfigure(1, weight=1)
-        ttk.Label(advanced, text="Additional CLI arguments").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.extra_field = DefaultField(advanced, DefaultHint("No additional arguments"), self._settings_changed)
-        self.extra_field.grid(row=0, column=1, sticky="ew")
-        self.extra = self.extra_field.variable
-        ttk.Label(panel, text="Shell command").grid(row=4, column=0, sticky="nw", pady=3)
-        command_frame = ttk.Frame(panel)
-        command_frame.columnconfigure(0, weight=1)
-        command_frame.grid(row=4, column=1, sticky="ew")
-        self.command = tk.Text(command_frame, width=1, height=3, wrap="word", font=("Consolas", 10), borderwidth=1, relief="solid", padx=7, pady=5)
-        command_scroll = ttk.Scrollbar(command_frame, orient="vertical", command=self.command.yview)
-        self.command.configure(yscrollcommand=command_scroll.set)
-        self.command.grid(row=0, column=0, sticky="ew")
-        command_scroll.grid(row=0, column=1, sticky="ns")
-        self.command.bind("<Control-Return>", lambda event: (self.run_command(), "break")[-1])
-        self.command.bind("<Alt-Up>", lambda event: self._history(-1))
-        self.command.bind("<Alt-Down>", lambda event: self._history(1))
-        buttons = ttk.Frame(panel)
-        buttons.grid(row=4, column=2, columnspan=2, sticky="nsew", padx=(8, 0))
-        self.run_button = ttk.Button(buttons, text="Run  Ctrl+Enter", style="Run.TButton", command=self.run_command)
-        self.run_button.pack(fill="x")
-        stop_buttons = ttk.Frame(buttons)
-        stop_buttons.pack(fill="x", pady=(4, 0))
-        self.interrupt_button = ttk.Button(stop_buttons, text="Interrupt", width=8, command=self.interrupt_command, state="disabled")
-        self.interrupt_button.pack(side="left")
-        self.kill_button = ttk.Button(stop_buttons, text="Force stop", width=8, command=self.kill_command, state="disabled")
-        self.kill_button.pack(side="left", padx=(4, 0))
-        ttk.Label(panel, textvariable=self.validation, foreground="#a33b2c", wraplength=800).grid(
-            row=5, column=1, columnspan=3, sticky="w")
 
     def _preset_changed(self, event=None):
         self.help_text.set(PRESETS[self.preset.get()][2])
@@ -362,49 +229,27 @@ class BenchmarkApp(tk.Tk):
         self.controls = WorkflowControls(self.workflow_host, self.preset.get(), self._initial_directory, self._settings_changed)
         if self.controls.tabs():
             self.controls.grid(row=0, column=0, sticky="ew")
-        self.run_button.configure(text=WORKFLOW_FORMS[self.preset.get()].run_label)
-        if not self.settings_visible:
-            self.toggle_workflow_settings()
+        self.run_button.configure(text="Start benchmark" if self.preset.get() == "Run benchmark" else WORKFLOW_FORMS[self.preset.get()].run_label)
+        self.settings_visible = self.advanced_disclosure.opened
         self.build_command(show_error=False)
+        self._workflow_ready()
 
-    def toggle_workflow_settings(self):
-        self.settings_visible = not self.settings_visible
-        for widget in (self.workflow_host, self.workflow_help, self.advanced):
-            widget.grid() if self.settings_visible else widget.grid_remove()
-        self.settings_button.configure(text="Hide settings" if self.settings_visible else "Show settings")
-        self._schedule_viewer_layout()
 
-    def _schedule_viewer_layout(self):
-        if self.layout_timer:
-            self.after_cancel(self.layout_timer)
-        self.layout_timer = self.after_idle(self._fit_viewer)
 
-    def _fit_viewer(self):
-        self.layout_timer = None
-        if not self.viewer_expanded and len(self.vertical_panes.panes()) > 1:
-            available = self.vertical_panes.winfo_height()
-            self.vertical_panes.sashpos(0, max(0, min(int(available * 0.74), available - 130)))
 
-    def toggle_viewer_layout(self):
-        self.viewer_expanded = not self.viewer_expanded
-        if self.viewer_expanded:
-            self.command_panel.grid_remove()
-            self.vertical_panes.forget(self.terminal_pane)
-            self.expand_viewer_button.configure(text="Restore layout")
-        else:
-            self.command_panel.grid()
-            self.vertical_panes.add(self.terminal_pane, weight=2)
-            self.expand_viewer_button.configure(text="Expand viewer")
-            self._schedule_viewer_layout()
 
     def _settings_changed(self):
         if self.controls is not None:
             self.build_command(show_error=False)
+            self._schedule_configuration_update()
 
     def build_command(self, *, show_error=True):
         try:
             if self.controls.default_error:
                 raise ValueError(self.controls.default_error)
+            instructions = self.controls.value_fields.get("--instructions")
+            if instructions is not None and instructions.empty_override:
+                raise ValueError("Select at least one prompt or reset to automatic defaults.")
             command = preset_command(self.preset.get(), options=self.controls.get())
             if self.extra_field.get().strip():
                 command += " " + self.extra_field.get().strip()
@@ -435,6 +280,8 @@ class BenchmarkApp(tk.Tk):
             self.cwd.set(str(self.workspace))
             self.filter.set("")
             self.refresh_files()
+            self.refresh_recent_runs()
+            self.show_page(self.current_page, change_workflow=False)
 
     def _filter_changed(self, *args):
         if self.filter_timer:
@@ -493,8 +340,8 @@ class BenchmarkApp(tk.Tk):
 
     def _select_file(self, event):
         path = self.selected_path()
-        if path and path.is_file():
-            self.open_file(path)
+        if self.current_page == "files" and path and path.is_file():
+            self.open_file(path, page="files")
 
     def _file_menu(self, event):
         node = self.files.identify_row(event.y)
@@ -522,27 +369,20 @@ class BenchmarkApp(tk.Tk):
         self.clipboard_append(path)
 
     def show_results(self):
-        self.filter.set("")
-        self.refresh_files()
-        path = self.workspace / "results"
-        node = str(path)
-        if self.files.exists(node):
-            self._populate(node)
-            self.files.item(node, open=True)
-            self.files.selection_set(node)
-            self.files.see(node)
-        else:
-            self.status.set("No results folder in this workspace")
+        self.show_page("recent")
 
     def choose_file(self):
         path = filedialog.askopenfilename(parent=self, initialdir=self._initial_directory(), filetypes=FILE_TYPES)
         if path:
             self.open_file(Path(path))
 
-    def open_file(self, path, *, reload=False):
+    def open_file(self, path, *, reload=False, page=None):
         path = Path(path).resolve()
+        destination = page or "results"
+        self.show_page(destination, change_workflow=False)
         if path in self.tabs and not reload:
             self.viewer.select(self.tabs[path])
+            self._expand_html_viewer(path)
             return
         try:
             preview = read_preview(path)
@@ -552,12 +392,20 @@ class BenchmarkApp(tk.Tk):
         if path in self.tabs:
             self.tabs.pop(path).destroy()
         if self.welcome.winfo_exists():
-            self.welcome.destroy()
+            self.viewer.hide(self.welcome)
         tab = FileTab(self.viewer, preview)
         self.tabs[path] = tab
-        self.viewer.add(tab, text=path.name)
+        record = self._record_for_path(path)
+        model = friendly_model(record.model) if record and hasattr(record, "model") else "Comparison"
+        title = record.title if record and preview.kind == "html" else f"{model} · {path.stem}" if record else path.name
+        self.viewer.add(tab, text=title)
         self.viewer.select(tab)
+        self._expand_html_viewer(path)
         self._schedule_viewer_layout()
+
+    def _expand_html_viewer(self, path):
+        if self.current_page in {"results", "files"} and path.suffix.lower() in {".html", ".htm"} and not self.viewer_expanded:
+            self.toggle_viewer_layout()
 
     def current_tab(self):
         selected = self.viewer.select()
@@ -567,17 +415,21 @@ class BenchmarkApp(tk.Tk):
         tab = self.current_tab()
         is_html = isinstance(tab, FileTab) and tab.path.suffix.lower() in {".html", ".htm"}
         self.browser_button.configure(state="normal" if is_html else "disabled")
+        if is_html:
+            self._expand_html_viewer(tab.path)
 
     def close_tab(self):
         tab = self.current_tab()
         if isinstance(tab, FileTab):
             self.tabs.pop(tab.path, None)
             tab.destroy()
+            if self.current_page in {"files", "results"}:
+                self._sync_file_tabs()
 
     def reload_file(self):
         tab = self.current_tab()
         if isinstance(tab, FileTab):
-            self.open_file(tab.path, reload=True)
+            self.open_file(tab.path, reload=True, page=self.current_page)
 
     def open_in_browser(self):
         tab = self.current_tab()
@@ -590,6 +442,7 @@ class BenchmarkApp(tk.Tk):
 
     def _set_running(self, running):
         self.run_button.configure(state="disabled" if running else "normal")
+        self.custom_run_button.configure(state="disabled" if running else "normal")
         for button in (self.interrupt_button, self.kill_button, self.send_button):
             button.configure(state="normal" if running else "disabled")
         if running:
@@ -613,6 +466,7 @@ class BenchmarkApp(tk.Tk):
         self._set_running(True)
         self.status.set("Running…")
         self._append_terminal(f"\n[{datetime.now():%H:%M:%S}] {cwd}\n> {command}\n\n")
+        self.show_page("monitor")
 
     def interrupt_command(self):
         try:
@@ -676,6 +530,7 @@ class BenchmarkApp(tk.Tk):
                 self.status.set("Completed · exit code 0" if value == 0 else f"Exited · code {value}")
                 if not self.closing:
                     self.refresh_files()
+                    self.refresh_recent_runs()
         if output:
             self._append_terminal("".join(output))
         if self.closing and not self.awaiting_exit:
@@ -694,24 +549,7 @@ class BenchmarkApp(tk.Tk):
                 messagebox.showerror("Cannot save log", str(error), parent=self)
 
     def show_help(self):
-        messagebox.showinfo("Workspace help", "1. Select a workflow and use its input buttons and Options and output tab.\n"
-                            "2. Settings update the command automatically. Review it, then run (Ctrl+Enter).\n"
-                            "3. Watch output in Terminal. Send ordinary line input below it.\n"
-                            "4. Browse results and select files to preview. Reload to see changes.\n\n"
-                            "HTML files have Rendered HTML, Text, and Source tabs. The reader supports navigation, "
-                            "search, zoom, and interactive reports. Expand viewer gives reports more room; Restore layout "
-                            "brings back the command panel and terminal.\n\n"
-                            "Comparison accepts multiple workflow folders and report files. Add folders repeatedly, "
-                            "or select several report files together. Remove selected inputs or clear the list. "
-                            "Automation also accepts multiple dataset overrides. Hide settings to expand the viewer.\n\n"
-                            "The command field also accepts custom shell commands. Each run starts a fresh shell; "
-                            "set Working directory to change folders between commands. This is a process console; "
-                            "full-screen terminal apps are not supported.\n\n"
-                            "Interrupt requests graceful cancellation. Force stop terminates the process tree.\n"
-                            "Alt+Up / Alt+Down in the command field recalls previous commands.\n"
-                            "F5 refreshes files; Ctrl+O opens a file. Previews never edit files.\n\n"
-                            "Translation and model management require the LM Studio server. "
-                            "Validate experiment and List instructions work without it.", parent=self)
+        self.show_page("guide", change_workflow=False)
 
     def close(self):
         if self.awaiting_exit:
@@ -728,8 +566,12 @@ class BenchmarkApp(tk.Tk):
             self.destroy()
 
     def destroy(self):
-        for attribute in ("poll_timer", "filter_timer", "layout_timer"):
+        for attribute in ("poll_timer", "filter_timer", "layout_timer", "summary_timer"):
             timer = getattr(self, attribute, None)
             if timer:
                 self.after_cancel(timer)
         super().destroy()
+        import ttkbootstrap
+        from ttkbootstrap.utils.fonts import Fonts
+        ttkbootstrap.Style.instance = None
+        Fonts.reset()

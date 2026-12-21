@@ -152,13 +152,24 @@ class NativeHTMLReaderTests(unittest.TestCase):
 
     def evaluate(self, reader, expression):
         result = queue.Queue()
-        name = f"__reader_test_{time.monotonic_ns()}"
-        reader.browser.bindjs(name, lambda value: result.put_nowait(value))
+        token = str(time.monotonic_ns())
+        name = "__reader_test_probe"
+        if not hasattr(reader, "_test_pending"):
+            reader._test_pending = {}
+
+            def receive(payload):
+                pending = reader._test_pending.get(payload.get("token"))
+                if pending is not None:
+                    pending.put_nowait(payload.get("value"))
+
+            reader.browser.bindjs(name, receive)
+        reader._test_pending[token] = result
         # Binding installation and script execution are asynchronous in WebView2.
         reader.browser.eval("(() => { const send = () => { "
-                            f"if (typeof window.{name} === 'function') window.{name}({expression}); "
+                            f"if (typeof window.{name} === 'function') window.{name}({{token:'{token}',value:({expression})}}); "
                             "else setTimeout(send, 10); }; send(); })();")
         self.wait_for(lambda: not result.empty())
+        reader._test_pending.pop(token, None)
         return result.get_nowait()
 
     def test_full_html_javascript_assets_find_zoom_navigation_reload_and_artifacts(self):
@@ -182,11 +193,14 @@ class NativeHTMLReaderTests(unittest.TestCase):
         self.assertEqual(state["color"], "rgb(23, 85, 121)")
         self.assertEqual(state["image"], 20)
         previous_height = reader.browser.winfo_height()
+        self.assertTrue(self.app.viewer_expanded)
         self.app.toggle_viewer_layout()
         self.app.update()
-        self.assertGreater(reader.browser.winfo_height(), previous_height)
+        restored_height = reader.browser.winfo_height()
+        self.assertLess(restored_height, previous_height)
         self.app.toggle_viewer_layout()
         self.app.update()
+        self.assertGreater(reader.browser.winfo_height(), restored_height)
         reader.browser.eval("document.getElementById('action').click();")
         self.assertEqual(self.evaluate(reader, "document.getElementById('action').textContent"), "Clicked")
         reader.zoom.set("125%")

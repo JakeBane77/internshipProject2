@@ -2,6 +2,7 @@
 
 import html
 import json
+from src.design_system import SCORE_DIGITS, TIME_DIGITS
 
 from export_html import STYLE
 from src.benchmark_reports import COLUMN_EXPLANATIONS
@@ -205,9 +206,10 @@ dt{{font-weight:600}}dd{{margin-bottom:10px}}.notice{{border-left:4px solid #d99
 <script id="comparison-data" type="application/json">{data}</script><script>{SCRIPT}</script><script>{REVIEW_SCRIPT}</script></body></html>'''
 
 
-SCRIPT = r"""
+SCRIPT = f"window.__benchmarkDesign = {{score: {SCORE_DIGITS}, time: {TIME_DIGITS}}};\n" + r"""
 (() => {
   'use strict';
+  const DESIGN_PRECISION = window.__benchmarkDesign;
   const report = JSON.parse(document.getElementById('comparison-data').textContent);
   let data = report;
   const models = [...new Set(data.entries.map(row => row.model))].sort();
@@ -224,7 +226,7 @@ SCRIPT = r"""
     {label:'BLEU',aggregate:'Corpus BLEU',suffix:'-bleu',field:'common_corpus_bleu',segment:'bleu_score',ids:'common_sacrebleu_ids'},
     {label:'chrF++',aggregate:'Corpus chrF++',suffix:'-chrfpp',field:'common_corpus_chrfpp',segment:'chrfpp_score',ids:'common_sacrebleu_ids'}
   ];
-  const fmt = value => valid(value) ? value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '') : 'Unavailable';
+  const fmt = value => valid(value) ? value.toFixed(DESIGN_PRECISION.score).replace(/0+$/, '').replace(/\.$/, '') : 'Unavailable';
   const ns = 'http://www.w3.org/2000/svg';
   function node(tag, attributes = {}, text = null) {
     const result = document.createElementNS(ns, tag);

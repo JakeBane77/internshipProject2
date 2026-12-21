@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from src.gui_workflows import PRESETS, WORKFLOW_FORMS, path_values
 from src.gui_defaults import DefaultHint, default_text, workflow_defaults
+from src.design_system import COLORS, FONT
 
 
 def json_editor(parent, title, value, apply, button="Apply JSON"):
@@ -48,6 +49,7 @@ class DefaultField(ttk.Frame):
         self.default, self.kind, self.choices = default, kind, choices
         self.changed, self.updating = changed, False
         self.overridden = False
+        self.empty_override = False
         self.variable = tk.StringVar(value=default_text(default, kind))
         self.columnconfigure(0, weight=1)
         if choices:
@@ -80,7 +82,9 @@ class DefaultField(ttk.Frame):
 
     def _changed(self, *args):
         if not self.updating:
-            self.overridden = bool(self.variable.get().strip()) and self.variable.get() != default_text(self.default, self.kind)
+            if self.variable.get().strip():
+                self.empty_override = False
+            self.overridden = self.empty_override or (bool(self.variable.get().strip()) and self.variable.get() != default_text(self.default, self.kind))
         self._style()
         if not self.updating:
             self.changed()
@@ -97,6 +101,7 @@ class DefaultField(ttk.Frame):
             self.updating = False
 
     def reset(self):
+        self.empty_override = False
         self.variable.set(default_text(self.default, self.kind))
 
 
@@ -273,7 +278,7 @@ class WorkflowControls(ttk.Notebook):
             self.defaults = {}
             self.default_error = f"Cannot read inherited settings: {error}"
         style = ttk.Style(self)
-        for prefix, color in (("Inherited", "#7b858b"), ("Override", "#203746")):
+        for prefix, color in (("Inherited", COLORS["muted"]), ("Override", COLORS["ink"])):
             for suffix in ("TEntry", "TCombobox", "TCheckbutton"):
                 style.configure(f"{prefix}.{suffix}", foreground=color)
                 if suffix == "TCombobox":
@@ -413,7 +418,7 @@ class WorkflowControls(ttk.Notebook):
         page = ttk.Frame(self)
         page.columnconfigure(0, weight=1)
         page.rowconfigure(0, weight=1)
-        canvas = tk.Canvas(page, height=170, highlightthickness=0, background="#edf2f5")
+        canvas = tk.Canvas(page, height=170, highlightthickness=0, background=COLORS["background"])
         vertical = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=vertical.set)
         canvas.grid(row=0, column=0, sticky="nsew")

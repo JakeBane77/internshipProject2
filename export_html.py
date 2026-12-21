@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from src.design_system import report_css
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from src.report_dashboard import (
     STYLE as REVIEW_STYLE, SCRIPT as REVIEW_SCRIPT, benchmark_review_data,
@@ -70,6 +71,8 @@ table{font-size:9px}th,td{padding:5px;min-width:0}thead{display:table-header-gro
 tr{break-inside:avoid}h2{break-after:avoid}a{color:inherit}h1{font-size:23px}
 th button:after{display:none}tbody tr[hidden]{display:table-row!important}}
 """
+
+STYLE += report_css()
 
 SCRIPT = r"""
 (() => {

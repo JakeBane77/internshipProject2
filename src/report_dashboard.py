@@ -4,6 +4,7 @@ import hashlib
 import html
 import json
 from copy import deepcopy
+from src.design_system import report_css, SCORE_DIGITS, TIME_DIGITS
 
 from src.classification import classification_of, subset_segments
 
@@ -108,8 +109,11 @@ body.review-page main.review-shell{max-width:1280px;padding:0 32px 32px;margin:a
 """
 
 
-SCRIPT = r"""
+STYLE += report_css()
+
+SCRIPT = f"window.__benchmarkDesign = {{score: {SCORE_DIGITS}, time: {TIME_DIGITS}}};\n" + r"""
 (() => {
+  const DESIGN_PRECISION = window.__benchmarkDesign;
   const root=document.getElementById('review-dashboard');if(!root)return;
   const report=JSON.parse(document.getElementById(root.dataset.source).textContent);
   const $=id=>document.getElementById(id), node=(tag,text='')=>{const el=document.createElement(tag);el.textContent=text;return el;};
@@ -117,7 +121,7 @@ SCRIPT = r"""
   const allModels=[...new Set(report.entries.map(e=>e.model))];
   const state={scope:'combined',model:report.kind==='single' ? allModels[0] : null,cohort:null,prompt:null,source:null};
   const metrics=[['comet','COMET','Highest COMET'],['chrfpp','chrF++','Highest chrF++'],['bleu','BLEU','Highest BLEU'],['execution_time','Mean request time','Lowest mean request time']];
-  const fmt=(key,value)=>valid(value) ? value.toFixed(key==='comet'?4:key==='execution_time'?3:2)+(key==='execution_time'?' s':'') : 'Unavailable';
+  const fmt=(key,value)=>valid(value) ? value.toFixed(key==='comet'?DESIGN_PRECISION.score:key==='execution_time'?DESIGN_PRECISION.time:2)+(key==='execution_time'?' s':'') : 'Unavailable';
   const snapshot=e=>(e.model_settings?.snapshots||[]).at(-1)?.server?.model||{};
   const modelName=model=>snapshot(report.entries.find(e=>e.model===model)||{}).display_name||model;
   const quant=model=>{const q=snapshot(report.entries.find(e=>e.model===model)||{}).quantization;return typeof q==='object'&&q ? q.name : q;};
@@ -213,7 +217,7 @@ SCRIPT = r"""
     for(const entry of selected)for(const segment of entry.segments){const previous=cases.get(segment.id),score=valid(segment.comet_score)?segment.comet_score:null;if(!previous)cases.set(segment.id,{segment,score});else if(valid(score)&&(!valid(previous.score)||score<previous.score))previous.score=score;}
     const ordered=[...cases.values()].sort((a,b)=>valid(a.score)&&valid(b.score)?a.score-b.score||a.segment.id.localeCompare(b.segment.id):valid(a.score)?-1:valid(b.score)?1:a.segment.id.localeCompare(b.segment.id));
     if(!cases.has(state.source))state.source=ordered[0]?.segment.id||null;
-    $('review-case').replaceChildren(...ordered.map(({segment,score})=>{const option=node('option',`${segment.id} · ${segment.category||'uncategorized'} · ${valid(score)?'COMET '+score.toFixed(4):'unscored'}`);option.value=segment.id;return option;}));
+    $('review-case').replaceChildren(...ordered.map(({segment,score})=>{const option=node('option',`${segment.id} · ${segment.category||'uncategorized'} · ${valid(score)?'COMET '+score.toFixed(DESIGN_PRECISION.score):'unscored'}`);option.value=segment.id;return option;}));
     $('review-case').value=state.source||'';examples();
   }
   function examples(){
