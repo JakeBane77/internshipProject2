@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 from src.gui_workflows import PRESETS, WORKFLOW_FORMS, path_values
 from src.gui_defaults import DefaultHint, default_text, workflow_defaults
 from src.design_system import COLORS, FONT
+from src.gui_model_picker import ModelChooser, picker_mode
 
 
 def json_editor(parent, title, value, apply, button="Apply JSON"):
@@ -321,6 +322,9 @@ class WorkflowControls(ttk.Notebook):
                 self.variables[control.option] = widget.variable
                 self.value_fields[control.option] = widget
                 widget.grid(row=0, column=0, sticky="ew")
+                mode = picker_mode(name, control.option)
+                if mode:
+                    widget.model_chooser = ModelChooser(widget.widget, widget, self.model_server_settings, mode)
                 if control.option == "--instructions":
                     ttk.Button(field, text="Select prompts…", command=self.choose_prompts).grid(row=0, column=1, padx=(5, 0))
                 elif control.kind == "json":
@@ -442,6 +446,12 @@ class WorkflowControls(ttk.Notebook):
                 **{option: field.get() for option, field in self.value_fields.items()},
                 **{option: variable.get() if self.flag_overrides[option] else None
                    for option, variable in self.flag_variables.items()}}
+
+    def model_server_settings(self):
+        values = self.get()
+        base_url = values.get("--base-url") or self.defaults.get("--base-url", "http://127.0.0.1:1234")
+        timeout = values.get("--timeout") or self.defaults.get("--timeout", 300)
+        return str(base_url).strip().rstrip("/"), timeout
 
     def edit_json(self, option):
         field = self.value_fields[option]

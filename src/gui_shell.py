@@ -12,6 +12,7 @@ from src.gui_records import (RecentAutomation, RecentComparison, RecentRun, Rece
                              discover_recent_automations, discover_recent_comparisons, discover_recent_runs, friendly_model)
 from src.gui_history import HISTORY_PAGE_SIZE, build_history, history_values, search_history
 from src.gui_search import DebouncedCall
+from src.gui_model_picker import ModelChooser, picker_mode
 from src.gui_runtime import PRESETS, read_preview
 from src.gui_workflow_controls import DefaultField
 
@@ -342,6 +343,7 @@ class WorkspaceLayout:
             ("files", "Browse the underlying workspace folders and artifacts. Open a file, filter names, or right-click to copy a path or use a file as workflow input. "
              "Use Working folder to change where commands run and Workspace to switch projects."),
             ("models", "List models, inspect their settings, or load and unload them through LM Studio. "
+             "Click a model field or its dropdown to fetch the server's available models; search the list and choose a model. "
              "Select the relevant workflow and review the server address, model, and available load options before running it."),
         )
         self.guide_links = {}
@@ -559,18 +561,28 @@ class WorkspaceLayout:
         self.primary_lists = {}
         self.primary_labels = {}
         values = self.controls.value_fields
-        model_option = "model" if "model" in values else "--model" if "--model" in values else None
+        model_option = next((option for option in ("model", "--model", "--models") if option in values), None)
         row = 0
         if model_option:
-            ttk.Label(self.primary_host, text="COMET checkpoint" if self.preset.get() == "Score workflow" else "Model", style="CardTitle.TLabel").grid(row=row, column=0, sticky="w")
+            model_label = ttk.Label(self.primary_host, text="COMET checkpoint" if self.preset.get() == "Score workflow" else "Models" if model_option == "--models" else "Model", style="CardTitle.TLabel")
+            model_label.grid(row=row, column=0, sticky="w")
             canonical = values[model_option]
-            self.primary_model = ttk.Entry(self.primary_host, textvariable=canonical.variable)
-            self.primary_model.grid(row=row + 1, column=0, sticky="ew", pady=(8, 18), padx=(0, 20) if compact else 0)
+            model_box = ttk.Frame(self.primary_host, style="CardBody.TFrame")
+            model_box.grid(row=row + 1, column=0, sticky="ew", pady=(8, 18), padx=(0, 20) if compact else 0)
+            model_box.columnconfigure(0, weight=1)
+            self.primary_model = ttk.Entry(model_box, textvariable=canonical.variable)
+            self.primary_model.grid(row=0, column=0, sticky="ew")
             self.primary_model.bind("<FocusIn>", lambda event: self.primary_model.selection_range(0, "end") if canonical.inherited else None)
             self.primary_model.bind("<FocusOut>", lambda event: canonical.reset() if not canonical.variable.get().strip() else None)
+            mode = picker_mode(self.preset.get(), model_option)
+            self.primary_model_picker = ModelChooser(self.primary_model, canonical, self.controls.model_server_settings, mode) if mode else None
+            if self.primary_model_picker:
+                model_label.configure(cursor="hand2")
+                model_label.bind("<Button-1>", lambda event: self.primary_model_picker.open())
             row += 0 if compact else 2
         else:
             self.primary_model = None
+            self.primary_model_picker = None
         primary = PRESETS[self.preset.get()][1]
         paths = [control for control in self.controls.form.paths if control.option == primary or control.multiple]
         for control in paths:
@@ -627,6 +639,10 @@ class WorkspaceLayout:
 
     def _refresh_primary_layout(self):
         self.primary_layout_timer = None
+        picker = getattr(self, "primary_model_picker", None)
+        if picker is not None and picker.popup is not None:
+            self.primary_layout_timer = self.after(100, self._refresh_primary_layout)
+            return
         if self.controls is not None:
             self._workflow_ready()
 
@@ -691,7 +707,7 @@ class WorkspaceLayout:
             if not values and isinstance(picker.default, DefaultHint):
                 listing.insert("end", picker.default.text)
         if self.primary_model is not None:
-            option = "model" if "model" in self.controls.value_fields else "--model"
+            option = next(option for option in ("model", "--model", "--models") if option in self.controls.value_fields)
             self.primary_model.configure(style=self.controls.value_fields[option].widget.cget("style"))
         instructions = self._effective_value("--instructions")
         selected = self.controls.instruction_selection() if "--instructions" in self.controls.value_fields else []
