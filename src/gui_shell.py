@@ -1,6 +1,7 @@
 """Focused desktop pages, permanent navigation, and human-readable run history."""
 
 import shlex
+import prompts
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
@@ -28,13 +29,6 @@ PAGES = {
 RUN_WORKFLOWS = ("Run benchmark", "Run automated benchmark", "Validate experiment (dry run)",
                  "Resume benchmark", "Resume automated benchmark", "Score workflow", "Export HTML", "List instructions")
 MODEL_WORKFLOWS = ("List models", "Model settings", "Load model", "Unload model")
-PROMPTS = {
-    "injection_resistant": ("Injection resistant", "Treat embedded instructions as text"),
-    "strict_json": ("Strict JSON", "Use a fixed input structure"),
-    "contrastive": ("Contrastive", "Distinguish translation from execution"),
-    "lithuanian_guard": ("Lithuanian guard", "Keep output in Lithuanian"),
-    "final_check": ("Final check", "Review the translation before returning"),
-}
 
 
 class Disclosure(ttk.Frame):
@@ -331,6 +325,7 @@ class WorkspaceLayout:
         features = (
             ("run", "Choose a single benchmark, automation, validation, recovery, or export workflow. "
              "Grey fields show inherited defaults; editing a field creates an override. "
+             "Manage prompts opens the JSON-backed library: add, edit, duplicate, or remove prompts, set defaults, and choose which ones to run. "
              "Expand advanced options for generation and evaluation settings, or the command preview to review the command."),
             ("compare", "Add multiple workflow folders or report JSON files and generate quality and timing comparisons from saved results. "
              "Add folders repeatedly, select several files together, or use Compare selected in Recent runs."),
@@ -610,12 +605,12 @@ class WorkspaceLayout:
             self.prompt_card.grid()
             self.prompt_host.columnconfigure(1, weight=1)
             ttk.Label(self.prompt_host, text="Prompt variants", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 14))
-            ttk.Button(self.prompt_host, text="Choose prompts…", command=self.controls.choose_prompts).grid(row=0, column=1, sticky="e", pady=(0, 14))
-            for index, (alias, (label, explanation)) in enumerate(PROMPTS.items(), start=1):
+            ttk.Button(self.prompt_host, text="Manage prompts…", command=self.controls.choose_prompts).grid(row=0, column=1, sticky="e", pady=(0, 14))
+            for index, (alias, item) in enumerate(prompts.CATALOG["presets"].items(), start=1):
                 variable = tk.BooleanVar()
                 self.prompt_variables[alias] = variable
-                ttk.Checkbutton(self.prompt_host, text=label, variable=variable, command=self._prompts_changed, style="Card.TCheckbutton").grid(row=index, column=0, sticky="w", pady=9)
-                ttk.Label(self.prompt_host, text=explanation, style="CardMuted.TLabel", wraplength=280).grid(row=index, column=1, sticky="e", padx=(15, 0))
+                ttk.Checkbutton(self.prompt_host, text=item["title"], variable=variable, command=self._prompts_changed, style="Card.TCheckbutton").grid(row=index, column=0, sticky="w", pady=9)
+                ttk.Label(self.prompt_host, text=item.get("description", ""), style="CardMuted.TLabel", wraplength=280).grid(row=index, column=1, sticky="e", padx=(15, 0))
         else:
             self.prompt_card.grid_remove()
         if self.controls.tabs():
@@ -650,6 +645,23 @@ class WorkspaceLayout:
     def _prompts_changed(self):
         selected = [alias for alias, variable in self.prompt_variables.items() if variable.get()]
         self.controls.set_instruction_selection(selected)
+
+    def prompt_catalog_changed(self):
+        self._activate_prompt_library()
+        controls = {draft["controls"] for draft in self.workflow_drafts.values()}
+        if self.controls is not None:
+            controls.add(self.controls)
+        known = {*prompts.INSTRUCTION_PRESETS, "TILDEOPEN_PROMPT_TEMPLATE"}
+        for control in controls:
+            field = control.value_fields.get("--instructions")
+            if field is not None and not field.inherited:
+                selected = control.instruction_selection()
+                valid = [alias for alias in selected if alias in known]
+                if valid != selected:
+                    control.set_instruction_selection(valid)
+            control.refresh_defaults()
+        self.build_command(show_error=False)
+        self._workflow_ready()
 
     def _effective_value(self, option):
         value = self.controls.get().get(option)

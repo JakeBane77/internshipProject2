@@ -3,6 +3,8 @@
 import ast
 import json
 import shlex
+import prompts
+from src.prompt_catalog import load_catalog
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -77,8 +79,13 @@ def workflow_defaults(name, options=None, cwd=ROOT):
     defaults.update({control.option: False for control in form.flags})
     defaults.update({"--base-url": "http://127.0.0.1:1234", "--timeout": baseline["timeout"],
                      "--output-dir": str(ROOT / "results"), "--results-dir": str(ROOT / "results")})
+    catalog_defaults = list(prompts.DEFAULT_INSTRUCTIONS)
+    if any(control.option == "--prompts-file" for control in form.paths):
+        catalog_path = _path(options.get("--prompts-file") or prompts.CATALOG_PATH, cwd)
+        defaults["--prompts-file"] = str(catalog_path.resolve())
+        catalog_defaults = load_catalog(catalog_path)["default_instructions"]
     if name == "Run benchmark":
-        instructions = literal_default("run_benchmark.py", "DEFAULT_INSTRUCTIONS")
+        instructions = catalog_defaults
         defaults.update({"--input": str(ROOT / "data" / "sample.csv"),
                          "--model": DefaultHint("Automatic: single loaded model"),
                          "--max-tokens": baseline["max_tokens"], "--instructions": instructions,
@@ -114,7 +121,7 @@ def workflow_defaults(name, options=None, cwd=ROOT):
             chosen = shlex.split(chosen) if isinstance(chosen, str) else chosen
             known = {model["model"]: model for model in models}
             models = [known.get(model, {"model": model}) for model in chosen]
-        inherited_instructions = document.get("instructions", literal_default("run_benchmark.py", "DEFAULT_INSTRUCTIONS"))
+        inherited_instructions = document.get("instructions", catalog_defaults)
         model_values = {
             "--instructions": [model.get("instructions", inherited_instructions) for model in models],
             "--max-tokens": [model.get("max_tokens", benchmark["max_tokens"]) for model in models],

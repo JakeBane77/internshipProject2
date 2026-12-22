@@ -221,6 +221,10 @@ def build_comparison(reports):
             template = local_artifact(folder, report["prompt_template"])
             if hashlib.sha256(template.read_bytes()).hexdigest() != report.get("prompt_template_sha256"):
                 raise ValueError(f"Prompt template hash mismatch: {template}")
+        if report.get("prompt_catalog"):
+            catalog = local_artifact(folder, report["prompt_catalog"])
+            if hashlib.sha256(catalog.read_bytes()).hexdigest() != report.get("prompt_catalog_sha256"):
+                raise ValueError(f"Prompt library hash mismatch: {catalog}")
         canonical = [{**{key: row.get(key, "") for key in ("id", "category", "source", "reference")},
                       "classification": classification_of(row)}
                      for row in sorted(inputs, key=lambda row: row["id"])]
@@ -279,7 +283,8 @@ def build_comparison(reports):
                 "prompt_format": report.get("prompt_format"), "prompt_template_sha256": report.get("prompt_template_sha256"),
                 "model_settings": run.get("model_settings"),
                 "classification": "combined",
-                "artifacts": {key: run[key] for key in ("translation_csv", "translation_state", "model_settings_file", "request_attempts_file", "prompt_template", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
+                "artifacts": {**{key: run[key] for key in ("translation_csv", "translation_state", "model_settings_file", "request_attempts_file", "prompt_template", "scored_csv", "comet_summary", "test_log", "sacrebleu_csv", "sacrebleu_summary") if run.get(key)},
+                              **({"prompt_catalog": report["prompt_catalog"]} if report.get("prompt_catalog") else {})},
             }
             if not run["statistics"]["scored_segments"]:
                 notices.append(f"{entry['model']} / {entry['instruction_variant']}: no COMET scores; excluded from COMET rankings.")

@@ -5,6 +5,7 @@ import csv
 import json
 import re
 import sys
+import prompts
 from datetime import datetime
 from functools import partial
 from http.client import HTTPException
@@ -13,10 +14,7 @@ from time import perf_counter
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from prompts import (
-    COMPLETION_EXAMPLES, INSTRUCTION, INSTRUCTION_VARIANTS,
-    format_source_message, instruction_name,
-)
+from prompts import INSTRUCTION_VARIANTS, format_source_message, instruction_name
 from src.csv_io import read_csv
 from src.api_retries import (APIRequestError, DEFAULT_RETRY_POLICY, NO_RETRIES, RETRYABLE_STATUSES,
                              attempts_path, request_with_retries, retry_policy)
@@ -67,7 +65,7 @@ def build_request(model, source, prompt_format, max_tokens, instruction=None):
     if is_gemma_model(model) and not is_translategemma_model(model) and prompt_format != "chat":
         raise ValueError("Regular Gemma uses /v1/chat/completions; only TranslateGemma uses the custom Jinja completion runner.")
     if instruction is None:
-        instruction = INSTRUCTION
+        instruction = prompts.INSTRUCTION
     if prompt_format == "completion" and is_translategemma_model(model):
         from translate_gemma import build_request as build_gemma_request
         return build_gemma_request(model, source, prompt_format, max_tokens, instruction)
@@ -78,7 +76,7 @@ def build_request(model, source, prompt_format, max_tokens, instruction=None):
     if prompt_format == "completion":
         examples = "\n\n".join(
             f"English: {english}\nLithuanian: {lithuanian}"
-            for english, lithuanian in COMPLETION_EXAMPLES
+            for english, lithuanian in prompts.COMPLETION_EXAMPLES
         )
         payload["prompt"] = f"{examples}\n\nEnglish: {source}\nLithuanian:"
         # Stop before the base model invents another example after its answer.
@@ -143,12 +141,18 @@ def read_examples(path, *, require_classification=False):
 
 
 def main(argv=None, *, tilde_only=False, gemma_only=False):
+    with prompts.cli_catalog(argv):
+        return _main(argv, tilde_only=tilde_only, gemma_only=gemma_only)
+
+
+def _main(argv=None, *, tilde_only=False, gemma_only=False):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prompts-file", type=Path, help="JSON prompt library")
     parser.add_argument("--base-url", default="http://127.0.0.1:1234", help="LM Studio server root URL")
     parser.add_argument("--model", help="Model ID; defaults to the single loaded language model")
     parser.add_argument(
         "--instruction", choices=tuple(INSTRUCTION_VARIANTS),
-        help="Chat/Gemma instruction variant; defaults to INSTRUCTION in prompts.py",
+        help="Chat/Gemma prompt ID; defaults to the standalone translation prompt in prompts.json",
     )
     parser.add_argument(
         "--prompt-format", choices=("auto", "chat", "completion"), default="auto",
@@ -224,14 +228,14 @@ def main(argv=None, *, tilde_only=False, gemma_only=False):
         parser.error("--gemma-template requires completion format")
     if prompt_format != "chat" and not gemma_completion and args.instruction is not None:
         parser.error("--instruction requires chat mode")
-    instruction = INSTRUCTION_VARIANTS[args.instruction] if args.instruction else INSTRUCTION
+    instruction = INSTRUCTION_VARIANTS[args.instruction] if args.instruction else prompts.INSTRUCTION
     builder = partial(build_request, instruction=instruction)
     if gemma_completion:
         from translate_gemma import DEFAULT_TEMPLATE, create_request_builder
         args.gemma_template = args.gemma_template or DEFAULT_TEMPLATE
         builder = create_request_builder(instruction, args.gemma_template)
         print(f"Runner: translate_gemma.py (Jinja: {args.gemma_template})", flush=True)
-    variant = instruction_name(instruction) if prompt_format == "chat" or gemma_completion else "completion_examples"
+    variant = (args.instruction or prompts.CATALOG["default_instruction"]) if prompt_format == "chat" or gemma_completion else "completion_examples"
     return run_translations(args, model, prompt_format, builder, variant)
 
 
@@ -244,7 +248,7 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
     base_url = args.base_url.rstrip("/")
     if variant is None:
         if prompt_format == "chat" or is_translategemma_model(model):
-            variant = instruction_name(INSTRUCTION)
+            variant = prompts.CATALOG["default_instruction"]
         else:
             variant = "tildeopen_reference" if is_tildeopen_model(model) else "completion_examples"
     output = args.output or ROOT / "results" / f"lm_studio_{variant}_{datetime.now():%Y%m%d_%H%M%S_%f}.csv"

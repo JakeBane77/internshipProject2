@@ -26,28 +26,29 @@ import score_sacrebleu as lexical_scorer
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_INPUT = ROOT / "data" / "sample.csv"
-DEFAULT_INSTRUCTIONS = (
-    "INJECTION_RESISTANT_INSTRUCTION",
-    "STRICT_JSON_INSTRUCTION",
-    "CONTRASTIVE_INSTRUCTION",
-    "LITHUANIAN_GUARD_INSTRUCTION",
-    "FINAL_CHECK_INSTRUCTION",
-)
+DEFAULT_INSTRUCTIONS = prompts.DEFAULT_INSTRUCTIONS
 
 
 def resolve_instruction(name):
     if name == "TILDEOPEN_PROMPT_TEMPLATE":
         return "tildeopen_reference", prompts.TILDEOPEN_PROMPT_TEMPLATE
+    if name in prompts.INSTRUCTION_VARIANTS:
+        return name, prompts.INSTRUCTION_VARIANTS[name]
     instruction = prompts.INSTRUCTION_VARIANTS.get(name, getattr(prompts, name, None))
     if not isinstance(instruction, str):
         raise ValueError(f"Unknown instruction: {name}. Use --list-instructions.")
     variant = prompts.instruction_name(instruction)
     if variant == "custom":
-        raise ValueError(f"Register {name} in prompts.INSTRUCTION_PRESETS first.")
+        raise ValueError(f"Add {name} to the prompt library in prompts.json first.")
     return variant, instruction
 
 
 def translation_context(report, run, inputs, folder):
+    with saved_prompt_catalog(report, folder):
+        return _translation_context(report, run, inputs, folder)
+
+
+def _translation_context(report, run, inputs, folder):
     """Rebuild the exact saved request without contacting LM Studio."""
     model = report["model"]
     tilde = translation_runner.is_tildeopen_model(model)
@@ -61,7 +62,7 @@ def translation_context(report, run, inputs, folder):
     else:
         text = prompts.INSTRUCTION_VARIANTS.get(variant)
         if text is None:
-            raise ValueError(f"Saved instruction {variant} is unavailable in prompts.py.")
+            raise ValueError(f"Saved instruction {variant} is unavailable in the prompt library.")
         builder = lambda model, source, prompt_format, tokens: translation_runner.build_request(model, source, prompt_format, tokens, text)
         if translation_runner.is_translategemma_model(model) and prompt_format == "completion":
             from translate_gemma import create_request_builder
@@ -72,7 +73,7 @@ def translation_context(report, run, inputs, folder):
                 raise ValueError("The saved Gemma Jinja template changed; restore the original template before resuming.")
             builder = create_request_builder(text, template_path)
     if text != run.get("instruction_text") or (run.get("instruction_sha256") and hashlib.sha256(text.encode("utf-8")).hexdigest() != run["instruction_sha256"]):
-        raise ValueError(f"Saved instruction {variant} differs from prompts.py; use the original prompt definitions or start a new workflow.")
+        raise ValueError(f"Saved instruction {variant} differs from the prompt library; use the original prompt definitions or start a new workflow.")
     profile = report.get("generation_settings")
     endpoint, payload = configured_request_builder(builder, profile)(model, inputs[0]["source"], prompt_format, report["max_tokens"])
     state = request_state(folder / "input.csv", model, prompt_format, variant, endpoint, payload, template_path=template_path, generation_settings=profile)
@@ -80,7 +81,24 @@ def translation_context(report, run, inputs, folder):
     return state, fields
 
 
-def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=False, retry_completed=False, command_runner=None):
+def saved_prompt_catalog(report, folder):
+    from contextlib import nullcontext
+    if not report.get("prompt_catalog"):
+        return nullcontext()
+    path = workflow_scorer.workflow_path(folder, report["prompt_catalog"])
+    if file_hash(path) != report.get("prompt_catalog_sha256"):
+        raise ValueError("The saved prompt library changed; restore the original snapshot before resuming.")
+    if path.resolve() == prompts.CATALOG_PATH:
+        return nullcontext()
+    return prompts.use_catalog(path)
+
+
+def run_translation_stage(report, folder, inputs, **options):
+    with saved_prompt_catalog(report, folder):
+        return _run_translation_stage(report, folder, inputs, **options)
+
+
+def _run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=False, retry_completed=False, command_runner=None):
     command_runner = command_runner or run_command
     snapshot = folder / "input.csv"
     model = report["model"]
@@ -101,6 +119,8 @@ def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=F
         command = [sys.executable, "-u", str(ROOT / "translate.py"), "--input", str(snapshot),
                    "--output", str(output), "--model", model, "--base-url", base_url,
                    "--timeout", str(timeout), "--max-tokens", str(report["max_tokens"]), "--prompt-format", state["prompt_format"]]
+        if report.get("prompt_catalog"):
+            command.extend(["--prompts-file", str(workflow_scorer.workflow_path(folder, report["prompt_catalog"]))])
         command.extend(["--generation-settings", json.dumps(report.get("generation_settings") or {})])
         command.extend(["--retry-policy", json.dumps(report.get("retry_policy") or NO_RETRIES)])
         if state.get("template_path"):
@@ -154,7 +174,15 @@ def run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=F
             save_checkpoint(report, folder)
 
 
-def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False, offline=None, create_html=None, command_runner=None, before_scoring=None, translation_only=False):
+def resume_benchmark(path, **options):
+    path = Path(path)
+    report_path = path if path.name == "report.json" else path / "report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8-sig"))
+    with saved_prompt_catalog(report, report_path.parent.resolve()):
+        return _resume_benchmark(path, **options)
+
+
+def _resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False, offline=None, create_html=None, command_runner=None, before_scoring=None, translation_only=False):
     """Resume frozen translation runs, then reuse the existing scoring recovery workflow."""
     command_runner = command_runner or run_command
     report_path = path if path.name == "report.json" else path / "report.json"
@@ -221,9 +249,15 @@ def resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=False
 
 
 def main(argv=None, *, before_scoring=None):
+    with prompts.cli_catalog(argv):
+        return _main(argv, before_scoring=before_scoring)
+
+
+def _main(argv=None, *, before_scoring=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prompts-file", type=Path, help="JSON prompt library; new workflows save a frozen copy")
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
-    parser.add_argument("--instructions", nargs="+", help="Preset aliases or constants; default: TildeOpen reference template for TildeOpen, otherwise DEFAULT_INSTRUCTIONS")
+    parser.add_argument("--instructions", nargs="+", help="Prompt IDs or legacy constants; defaults come from prompts.json (TildeOpen uses its reference template)")
     parser.add_argument("--list-instructions", action="store_true")
     parser.add_argument("--model", help="LM Studio model ID; defaults to the single loaded model")
     parser.add_argument("--base-url", default="http://127.0.0.1:1234")
@@ -266,7 +300,7 @@ def main(argv=None, *, before_scoring=None):
         parser.error("Every input row needs a Lithuanian reference for COMET scoring")
     model = args.model or translation_runner.loaded_model(args.base_url.rstrip("/"), args.timeout)
     tilde = translation_runner.is_tildeopen_model(model)
-    selected_instructions = args.instructions if args.instructions is not None else (["TILDEOPEN_PROMPT_TEMPLATE"] if tilde else list(DEFAULT_INSTRUCTIONS))
+    selected_instructions = args.instructions if args.instructions is not None else (["TILDEOPEN_PROMPT_TEMPLATE"] if tilde else list(prompts.DEFAULT_INSTRUCTIONS))
     selections = [(name, *resolve_instruction(name)) for name in selected_instructions]
     if tilde and args.instructions is None:
         print("TildeOpen detected: automatically selecting TILDEOPEN_PROMPT_TEMPLATE.", flush=True)
@@ -290,11 +324,14 @@ def main(argv=None, *, before_scoring=None):
     if translation_runner.read_examples(snapshot) != inputs:
         raise ValueError("Input changed while preparing the workflow; start the workflow again")
     prompt_hash = hashlib.sha256(Path(prompts.__file__).read_bytes()).hexdigest()
+    catalog_snapshot = folder / "prompts.json"
+    prompts.save_catalog(catalog_snapshot, prompts.CATALOG)
     report = {
         "status": "running", "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "model": model, "input_file": str(args.input.resolve()), "input_segments": len(inputs),
         "input_sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
         "prompt_module_sha256": prompt_hash, "max_tokens": args.max_tokens,
+        "prompt_catalog": "prompts.json", "prompt_catalog_sha256": file_hash(catalog_snapshot),
         "temperature": profile.get("temperature", 0), "seed": profile.get("seed", None if tilde else 42),
         "generation_settings": profile,
         "retry_policy": retry_settings,

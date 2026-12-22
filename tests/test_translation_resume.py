@@ -299,9 +299,10 @@ class BenchmarkResumeTests(TranslationResumeFixture):
         with self.assertRaisesRegex(ValueError, "snapshot changed"):
             self.recover()
         snapshot.write_bytes(data)
-        with patch.dict(prompts.INSTRUCTION_VARIANTS, {"strict_json": "Changed instruction"}):
-            with self.assertRaisesRegex(ValueError, "differs"):
-                self.recover()
+        catalog = self.folder / "prompts.json"
+        catalog.write_text(catalog.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "saved prompt library changed"):
+            self.recover()
         self.assertEqual((self.folder / "report.json").read_bytes(), original)
 
     def test_historical_workflow_without_classification_or_state_can_resume(self):

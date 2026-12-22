@@ -116,6 +116,8 @@ def save_reports(report, folder):
         f"Model: {cell(report['model'])}", "",
         f"Input: {cell(report['input_file'])} ({report['input_segments']} segments; snapshot: [input.csv](input.csv)).", "",
     ]
+    if report.get("prompt_catalog"):
+        lines.extend([f"[Frozen prompt library (JSON)]({report['prompt_catalog']})", ""])
     settings_lines = ["## Model and request settings", "", SETTINGS_NOTE, ""]
     for run in runs:
         snapshots = run.get("model_settings", {}).get("snapshots", [])

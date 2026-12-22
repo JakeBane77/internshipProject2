@@ -60,6 +60,7 @@ class WorkflowForm:
 
 OUTPUT = PathControl("--output-dir", "Output folder", folder_button="Choose output folder…")
 CONFIG = PathControl("--config", "Experiment", "Choose experiment JSON…", pattern="*.json")
+PROMPT_LIBRARY = PathControl("--prompts-file", "Prompt library", "Choose prompt library JSON…", pattern="*.json")
 WORKFLOW = PathControl("--workflow", "Saved workflow", "Choose report.json…", "Choose workflow folder…", "*.json")
 SERVER = (ValueControl("--base-url", "Server URL"), ValueControl("--timeout", "Request timeout (s)", "positive_number"))
 SCORING = (ValueControl("--comet-model", "COMET checkpoint"),
@@ -69,7 +70,7 @@ SAMPLING = (ValueControl("--max-tokens", "Output token limit", "positive_int"),
             ValueControl("--instructions", "Instruction presets", "words"))
 OFFLINE = FlagControl("--offline", "Offline scoring")
 NO_HTML = FlagControl("--no-html", "Skip HTML export")
-AUTOMATION_PATHS = (CONFIG, PathControl("--datasets", "Dataset overrides", "Add dataset CSVs…", pattern="*.csv", multiple=True), OUTPUT)
+AUTOMATION_PATHS = (CONFIG, PathControl("--datasets", "Dataset overrides", "Add dataset CSVs…", pattern="*.csv", multiple=True), OUTPUT, PROMPT_LIBRARY)
 AUTOMATION_VALUES = (ValueControl("--models", "Model keys", "words"), *SAMPLING,
                      ValueControl("--limit-rows", "First N rows per dataset", "positive_int"),
                      ValueControl("--context-length", "Model context length", "positive_int"), *SERVER, *SCORING)
@@ -96,7 +97,7 @@ MANAGER_ACTIONS = {"List models": "list", "Model settings": "settings", "Load mo
 
 WORKFLOW_FORMS = {
     "Run benchmark": WorkflowForm("Run benchmark", (
-        PathControl("--input", "Dataset", "Choose dataset CSV…", pattern="*.csv"), OUTPUT),
+        PathControl("--input", "Dataset", "Choose dataset CSV…", pattern="*.csv"), OUTPUT, PROMPT_LIBRARY),
         (ValueControl("--model", "Model ID"), *SAMPLING, *SERVER, *SCORING, *JSON_SETTINGS),
         (FlagControl("--translate-only", "Translate only"), OFFLINE, NO_HTML)),
     "Run automated benchmark": WorkflowForm("Run experiment", AUTOMATION_PATHS, AUTOMATION_VALUES,
@@ -126,7 +127,7 @@ WORKFLOW_FORMS = {
     "Load model": WorkflowForm("Load model", (MANAGER_OUTPUT,), (MODEL_KEY, *SERVER, *LOAD_VALUES),
         (FlagControl("--keep-other-models", "Keep other models loaded"), *LOAD_FLAGS)),
     "Unload model": WorkflowForm("Unload model", (MANAGER_OUTPUT,), (MODEL_KEY, *SERVER)),
-    "List instructions": WorkflowForm("List instructions"),
+    "List instructions": WorkflowForm("List instructions", (PROMPT_LIBRARY,)),
 }
 
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from src.gui_workflows import PRESETS, WORKFLOW_FORMS, path_values
-from src.gui_defaults import DefaultHint, default_text, literal_default, workflow_defaults
+from src.gui_defaults import DefaultHint, default_text, workflow_defaults
 from src.design_system import COLORS, FONT
 
 
@@ -273,7 +273,7 @@ class WorkflowControls(ttk.Notebook):
         self.syncing = True
         self.default_error = ""
         try:
-            self.defaults = workflow_defaults(name, cwd=initial_directory())
+            self.defaults = workflow_defaults(name, {"--prompts-file": str(self.winfo_toplevel().prompt_library_path)}, cwd=initial_directory())
         except (ValueError, OSError, TypeError, KeyError) as error:
             self.defaults = {}
             self.default_error = f"Cannot read inherited settings: {error}"
@@ -377,7 +377,9 @@ class WorkflowControls(ttk.Notebook):
 
     def refresh_defaults(self):
         try:
-            updated = workflow_defaults(self.name, self.get(), self.initial_directory())
+            options = self.get()
+            options["--prompts-file"] = options.get("--prompts-file") or str(self.winfo_toplevel().prompt_library_path)
+            updated = workflow_defaults(self.name, options, self.initial_directory())
         except (OSError, ValueError, TypeError, KeyError) as error:
             self.default_error = f"Cannot read inherited settings: {error}"
             return
@@ -474,7 +476,8 @@ class WorkflowControls(ttk.Notebook):
             return []
         value = field.get() or self.defaults.get("--instructions")
         if isinstance(value, DefaultHint):
-            value = literal_default("run_benchmark.py", "DEFAULT_INSTRUCTIONS") if "Automatic by model" in value.text else []
+            from src.prompt_catalog import load_catalog
+            value = load_catalog(self.catalog_path())["default_instructions"] if "Automatic by model" in value.text else []
         try:
             selected = shlex.split(value) if isinstance(value, str) else list(value or [])
         except ValueError:
@@ -487,32 +490,25 @@ class WorkflowControls(ttk.Notebook):
         field.empty_override = not selected
         field.variable.set(shlex.join(selected))
 
+    def catalog_path(self):
+        picker = self.pickers.get("--prompts-file")
+        value = (picker.get() or picker.default) if picker else self.winfo_toplevel().prompt_library_path
+        path = Path(value).expanduser()
+        return (path if path.is_absolute() else Path(self.initial_directory()) / path).resolve()
+
     def choose_prompts(self):
-        from prompts import INSTRUCTION_PRESETS
-
-        window = tk.Toplevel(self)
-        window.title("Select instruction presets")
-        window.geometry("520x410")
-        window.transient(self.winfo_toplevel())
-        ttk.Label(window, text="Select one or more prompts (Ctrl/Shift for multiple).", padding=10).pack(anchor="w")
-        choices = tk.Listbox(window, selectmode="extended", exportselection=False, font=("Segoe UI", 10))
-        choices.pack(fill="both", expand=True, padx=10)
-        aliases = list(INSTRUCTION_PRESETS)
-        selected = self.instruction_selection()
-        for index, alias in enumerate(aliases):
-            choices.insert("end", alias)
-            if alias in selected:
-                choices.selection_set(index)
-
-        error = tk.StringVar()
-        ttk.Label(window, textvariable=error, foreground=COLORS["danger"], padding=10).pack(anchor="w")
-
-        def apply():
-            if not choices.curselection():
-                error.set("Select at least one prompt or reset to automatic defaults.")
-                return
-            self.set_instruction_selection([aliases[index] for index in choices.curselection()])
-            window.destroy()
-
-        ttk.Button(window, text="Use selected prompts", command=apply).pack(side="right", padx=10, pady=10)
-        ttk.Button(window, text="Cancel", command=window.destroy).pack(side="right", pady=10)
+        from src.gui_prompt_editor import PromptEditor
+        from src.prompt_catalog import load_catalog
+        import prompts
+        try:
+            load_catalog(self.catalog_path())
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Cannot open prompt library", str(error), parent=self)
+            return None
+        editor = getattr(self, "prompt_editor", None)
+        if editor is not None and editor.winfo_exists():
+            editor.lift()
+            editor.focus_set()
+            return editor
+        self.prompt_editor = PromptEditor(self)
+        return self.prompt_editor

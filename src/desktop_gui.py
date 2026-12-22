@@ -5,6 +5,7 @@ import queue
 import re
 import tkinter as tk
 import webbrowser
+import prompts
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -177,6 +178,7 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
         self.preferences = GuiPreferences(preferences_path)
         self.column_tables = {}
         self.workflow_drafts = {}
+        self.prompt_library_path = prompts.CATALOG_PATH
         self.page_workflows = {"run": "Run benchmark", "compare": "Compare models", "models": "List models"}
         self.switching_workflow = False
         self.last_built_command = ""
@@ -318,6 +320,7 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
             self.workflow_host, name, self._initial_directory, lambda: self._workflow_settings_changed(name))
         self.extra_field.variable.set(draft["extra"] if draft else self.extra_field.default.text)
         self.controls.refresh_defaults()
+        self._activate_prompt_library()
         if self.controls.tabs():
             self.controls.grid(row=0, column=0, sticky="ew")
         self.run_button.configure(text="Start benchmark" if self.preset.get() == "Run benchmark" else WORKFLOW_FORMS[self.preset.get()].run_label)
@@ -341,8 +344,23 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
 
     def _settings_changed(self):
         if self.controls is not None and not self.switching_workflow:
+            changed_library = self._activate_prompt_library()
             self.build_command(show_error=False)
-            self._schedule_configuration_update()
+            self._workflow_ready() if changed_library else self._schedule_configuration_update()
+
+    def _activate_prompt_library(self):
+        if self.controls is None or "--prompts-file" not in self.controls.pickers:
+            return False
+        from src.prompt_catalog import load_catalog
+        try:
+            path = self.controls.catalog_path()
+            document = load_catalog(path)
+            changed = path != prompts.CATALOG_PATH or document != prompts.CATALOG
+            if changed:
+                prompts.install_catalog(document, path)
+            return changed
+        except (OSError, ValueError):
+            return False
 
     def build_command(self, *, show_error=True):
         try:
@@ -351,7 +369,10 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
             instructions = self.controls.value_fields.get("--instructions")
             if instructions is not None and instructions.empty_override:
                 raise ValueError("Select at least one prompt or reset to automatic defaults.")
-            command = preset_command(self.preset.get(), options=self.controls.get())
+            options = self.controls.get()
+            if "--prompts-file" in self.controls.pickers:
+                options["--prompts-file"] = str(self.controls.catalog_path())
+            command = preset_command(self.preset.get(), options=options)
             if self.extra_field.get().strip():
                 command += " " + self.extra_field.get().strip()
             self.command.delete("1.0", "end")
@@ -657,6 +678,14 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
         self.show_page("guide", change_workflow=False)
 
     def close(self):
+        controls = {draft["controls"] for draft in self.workflow_drafts.values()}
+        if self.controls is not None:
+            controls.add(self.controls)
+        for control in controls:
+            editor = getattr(control, "prompt_editor", None)
+            if editor is not None and editor.winfo_exists() and not editor._finish_drafts():
+                editor.lift()
+                return
         if self.awaiting_exit:
             if not messagebox.askyesno("Command still running", "Stop the running command and its child processes, then close?", parent=self):
                 return

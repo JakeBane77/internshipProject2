@@ -87,7 +87,7 @@ def configuration(args):
             raise ValueError("Datasets must be CSV paths")
         path = Path(value).expanduser()
         datasets.append(str((path if args.datasets or path.is_absolute() else config_path.parent / path).resolve()))
-    instructions = list(args.instructions) if args.instructions is not None else deepcopy(document.get("instructions", list(run_benchmark.DEFAULT_INSTRUCTIONS)))
+    instructions = list(args.instructions) if args.instructions is not None else deepcopy(document.get("instructions", list(prompts.DEFAULT_INSTRUCTIONS)))
     shared_load = validate_settings({**DEFAULT_LOAD_SETTINGS, **document.get("load_settings", {})})
     shared_generation = generation_settings({**DEFAULT_GENERATION_SETTINGS, **document.get("generation_settings", {})})
     network_policy = retry_policy(document.get("retry_policy", DEFAULT_RETRY_POLICY))
@@ -168,6 +168,8 @@ def new_session(config, output_dir):
     session = {"version": 1, "status": "pending", "created_at_utc": utc_now(), "configuration": config,
                "prompt_module_sha256": file_hash(Path(prompts.__file__)), "datasets": datasets,
                "comparison_dir": str(folder), "jobs": [], "model_events": []}
+    prompts.save_catalog(folder / "prompts.json", prompts.CATALOG)
+    session.update(prompt_catalog="prompts.json", prompt_catalog_sha256=file_hash(folder / "prompts.json"))
     for spec in config["models"]:
         for dataset in datasets:
             number = len(session["jobs"]) + 1
@@ -216,6 +218,8 @@ def benchmark_arguments(session, folder, job, workflow, *, base_url, timeout, tr
                "--comet-device", options["comet_device"], "--comet-batch-size", str(options["comet_batch_size"])]
     if job["instructions"] is not None:
         command.extend(["--instructions", *job["instructions"]])
+    if session.get("prompt_catalog"):
+        command.extend(["--prompts-file", str(session_path(folder, session["prompt_catalog"]))])
     if job["max_tokens"] is not None:
         command.extend(["--max-tokens", str(job["max_tokens"])])
     command.extend(["--generation-settings", json.dumps(job.get("generation_settings") or {})])
@@ -230,6 +234,11 @@ def benchmark_arguments(session, folder, job, workflow, *, base_url, timeout, tr
 
 
 def run_session(folder, session, *, base_url=None, timeout=None, manager=None, benchmark_runner=None):
+    with run_benchmark.saved_prompt_catalog(session, folder):
+        return _run_session(folder, session, base_url=base_url, timeout=timeout, manager=manager, benchmark_runner=benchmark_runner)
+
+
+def _run_session(folder, session, *, base_url=None, timeout=None, manager=None, benchmark_runner=None):
     # Keep new and resumed sessions self-contained, including older manifests with external destinations.
     session["comparison_dir"] = str(folder.resolve())
     config = session["configuration"]
@@ -433,7 +442,13 @@ def run_session(folder, session, *, base_url=None, timeout=None, manager=None, b
 
 
 def main(argv=None):
+    with prompts.cli_catalog(argv):
+        return _main(argv)
+
+
+def _main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prompts-file", type=Path, help="JSON prompt library; sessions save a frozen copy")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Experiment JSON; relative dataset paths resolve from this file")
     parser.add_argument("--models", nargs="+", help="Override configured downloaded model keys")
     parser.add_argument("--datasets", nargs="+", type=Path, help="Override configured input CSVs (relative to working directory)")

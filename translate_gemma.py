@@ -1,12 +1,13 @@
 """Translate with TranslateGemma through raw completions and a local Jinja prompt."""
 
 import sys
+import prompts
 from functools import partial
 from pathlib import Path
 
 from jinja2 import Environment, StrictUndefined, TemplateError, meta
 
-from prompts import INSTRUCTION, format_source_message
+from prompts import format_source_message
 
 
 DEFAULT_TEMPLATE = Path(__file__).resolve().parent / "templates" / "gemma_prompt.jinja"
@@ -24,7 +25,7 @@ def create_request_builder(instruction=None, template_path=None):
         template = environment.from_string(source)
     except TemplateError as error:
         raise ValueError(f"Invalid Gemma Jinja template {path}: {error}") from error
-    return partial(_build_request, instruction=INSTRUCTION if instruction is None else instruction, template=template)
+    return partial(_build_request, instruction=prompts.INSTRUCTION if instruction is None else instruction, template=template)
 
 
 def _build_request(model, source, prompt_format, max_tokens, *, instruction, template):

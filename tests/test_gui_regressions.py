@@ -128,21 +128,16 @@ class DesktopRegressionTests(unittest.TestCase):
     def test_prompt_chooser_matches_main_form_and_rejects_empty_selection(self):
         app = self.app
         app.show_page("run")
-        app.controls.choose_prompts()
-        window = next(widget for widget in app.controls.winfo_children() if isinstance(widget, tk.Toplevel))
-        choices = next(widget for widget in window.winfo_children() if isinstance(widget, tk.Listbox))
-        selected = {choices.get(index) for index in choices.curselection()}
+        window = app.controls.choose_prompts()
+        selected = window.selected
         self.assertEqual(selected, {alias for alias, variable in app.prompt_variables.items() if variable.get()})
-        button = next(widget for widget in window.winfo_children() if isinstance(widget, ttk.Button)
-                      and widget.cget("text") == "Use selected prompts")
         before = app.command.get("1.0", "end-1c")
-        choices.selection_clear(0, "end")
-        button.invoke()
+        window.clear_selection()
+        window.use_button.invoke()
         self.assertTrue(window.winfo_exists())
         self.assertEqual(app.command.get("1.0", "end-1c"), before)
-        values = choices.get(0, "end")
-        choices.selection_set(values.index("injection_resistant"))
-        button.invoke()
+        window.toggle_selected("injection_resistant")
+        window.use_button.invoke()
         app._update_configuration()
         self.assertEqual(app.controls.instruction_selection(), ["injection_resistant"])
         self.assertEqual(sum(variable.get() for variable in app.prompt_variables.values()), 1)

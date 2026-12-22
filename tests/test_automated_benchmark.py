@@ -1,6 +1,7 @@
 """Sequential jobs must release LM Studio before scoring and resume saved work."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,11 +11,34 @@ import model_manager
 import run_benchmark
 import score_translations
 import translate
+import prompts
+from src.prompt_catalog import save_catalog
 import test_model_manager as manager_fixtures
 import test_translation_resume as fixtures
 
 
 class AutomatedBenchmarkTests(fixtures.TranslationResumeFixture):
+    def test_session_keeps_saved_library_when_live_prompts_are_edited_or_removed(self):
+        self.interrupt_at = 2
+        self.assertEqual(self.start(), 130)
+        session = self.manifest()
+        self.assertTrue((self.folder / session["prompt_catalog"]).is_file())
+        document = deepcopy(prompts.CATALOG)
+        document["presets"]["strict_json"]["text"] = "A different live instruction."
+        document["presets"].pop("final_check")
+        document["default_instructions"].remove("final_check")
+        live = self.root / "edited-library.json"
+        save_catalog(live, document)
+        self.interrupt_at = None
+        with prompts.use_catalog(live):
+            self.assertEqual(self.resume(), 0)
+        for job in self.manifest()["jobs"]:
+            report_path = self.folder / job["workflow"]
+            report = json.loads(report_path.read_text(encoding="utf-8-sig"))
+            self.assertTrue((report_path.parent / report["prompt_catalog"]).is_file())
+            self.assertEqual(report["runs"][0]["instruction_text"], prompts.STRICT_JSON_INSTRUCTION)
+            self.assertEqual(report["runs"][1]["instruction_text"], prompts.FINAL_CHECK_INSTRUCTION)
+
     def setUp(self):
         super().setUp()
         self.api = manager_fixtures.FakeModelAPI()
