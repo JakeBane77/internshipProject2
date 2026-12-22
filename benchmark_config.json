@@ -8,7 +8,7 @@
     "eurollm-9b-instruct@q5_k_m"
   ],
   "datasets": [
-    "data/movieTest.csv"
+    "data/movieTest_11.csv"
   ],
   "instructions": [
     "injection_resistant",

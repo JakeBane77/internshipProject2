@@ -101,7 +101,7 @@ Edit [benchmark_config.json](benchmark_config.json), then validate and run it:
 .\.venv\Scripts\python.exe automated_benchmark.py --config benchmark_config.json
 ```
 
-The supplied configuration uses the compatible backend and example local model IDs. Replace the IDs and URL with values supported by your server. A smaller configuration can use strings or per-model objects:
+The supplied configuration uses the compatible backend, example local model IDs and [data/movieTest_11.csv](data/movieTest_11.csv). Replace the IDs and URL with values supported by your server. Use `--datasets data/movieTest_50.csv` for the expanded movie dataset. A smaller configuration can use strings or per-model objects:
 
 ```json
 {
@@ -163,7 +163,16 @@ id,classification,category,source,reference
 
 IDs must be unique, nonempty strings without surrounding whitespace; leading zeros are preserved. Source text must be nonempty. Classification must be exactly `normal` or `injection`; category is independent. Benchmarks require a reference for every row, while standalone translation permits empty references. Quote commas, quotes and newlines according to CSV rules. UTF-8 with or without a BOM is accepted.
 
-Use [data/sample.csv](data/sample.csv) for a small mixed dataset, [data/test_set.csv](data/test_set.csv) for the larger test set, or [data/template.csv](data/template.csv) as a starting point. References are drafts and need review before drawing quality conclusions. [data/glossary.csv](data/glossary.csv) documents terminology; it is not automatically sent to the model or enforced by scoring.
+Available datasets:
+
+| File | Rows | Contents |
+| --- | --- | --- |
+| [data/sample.csv](data/sample.csv) | 45 | 15 normal and 30 injection cases; the single-benchmark default. |
+| [data/movieTest_11.csv](data/movieTest_11.csv) | 11 | Normal movie synopses; renamed from `movieTest.csv` and used by the supplied automation configs. |
+| [data/movieTest_50.csv](data/movieTest_50.csv) | 50 | Expanded normal movie-synopsis set. |
+| [data/test_set.csv](data/test_set.csv) | 300 | Normal UI, marketing and support/technical segments. |
+
+Use [data/template.csv](data/template.csv) as a starting point for another dataset. References are drafts and need review before drawing quality conclusions. [data/glossary.csv](data/glossary.csv) documents terminology; it is not automatically sent to the model or enforced by scoring.
 
 [prompts.json](prompts.json) stores prompt IDs, titles, descriptions, text, raw/JSON source formats, default selections, completion examples and the TildeOpen template. In **Run benchmark → Manage prompts**, add, edit, duplicate or remove prompts and set defaults. The separate TildeOpen tab edits its `{source}` template.
 
