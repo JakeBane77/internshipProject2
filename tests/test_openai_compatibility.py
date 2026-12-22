@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import automated_benchmark
+import compare_models
 import model_manager
 import run_benchmark
 import score_translations
@@ -95,6 +97,10 @@ class CompatibleServerTests(unittest.TestCase):
         self.models = ["model-a", "model-b"]
         self.fail_source = None
         self.echo_auth_error = False
+        self.catalog_available = True
+        self.catalog_nulls = False
+        self.response_model = True
+        self.refusal = False
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -122,7 +128,11 @@ class CompatibleServerTests(unittest.TestCase):
                 if self.path != "/proxy/v1/models":
                     self.send_json(404, {"error": "No native API"})
                     return
-                self.send_json(200, {"object": "list", "data": [{"id": model, "object": "model"} for model in owner.models]})
+                if not owner.catalog_available:
+                    self.send_json(404, {"error": "Model catalog unavailable"})
+                    return
+                optional = {key: None for key in ("quantization", "architecture", "display_name", "max_context_length")} if owner.catalog_nulls else {}
+                self.send_json(200, {"object": "list", "data": [{"id": model, "object": "model", **optional} for model in owner.models]})
 
             def do_POST(self):
                 payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -143,7 +153,12 @@ class CompatibleServerTests(unittest.TestCase):
                     return
                 choice = {"finish_reason": "stop"}
                 choice.update({"text": "Labas"} if "prompt" in payload else {"message": {"content": "Labas"}})
-                self.send_json(200, {"model": payload["model"], "choices": [choice]})
+                if owner.refusal:
+                    choice["message"] = {"content": None, "refusal": "No translation provided"}
+                response = {"choices": [choice]}
+                if owner.response_model:
+                    response["model"] = owner.response_model if isinstance(owner.response_model, str) else payload["model"]
+                self.send_json(200, response)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -278,7 +293,67 @@ class CompatibleServerTests(unittest.TestCase):
             def predict(self, samples, **kwargs):
                 return SimpleNamespace(scores=[.5] * len(samples), system_score=.5)
         with patch.object(score_translations, "load_evaluator", return_value=(Evaluator(), "cpu", "fake.ckpt")):
-            return score_translations.main(command[3:]), .01
+            try:
+                return score_translations.main(command[3:]), .01
+            except ValueError:
+                # The actual CLI exits unsuccessfully when there are no usable rows.
+                return 1, .01
+
+    def test_sparse_failed_and_reasoning_responses_export_reports_and_mixed_comparison(self):
+        reports = []
+        reasoning = {"temperature": None, "seed": None, "top_p": None,
+                     "presence_penalty": None, "frequency_penalty": None,
+                     "max_completion_tokens": 1024, "reasoning_effort": "low"}
+        cases = [("sparse", True, False, None, False),
+                 ("no-catalog", False, False, None, False),
+                 ("reasoning", True, "server/model-revision", reasoning, False),
+                 ("refusal", True, True, None, True)]
+        self.interrupt_second = False
+        for name, catalog, response_model, profile, refusal in cases:
+            with self.subTest(case=name):
+                self.catalog_available, self.response_model, self.refusal = catalog, response_model, refusal
+                self.catalog_nulls = name == "sparse"
+                output = self.root / name
+                arguments = ["--input", str(self.source), "--model", "model-a", "--instructions", "strict_json",
+                             "--output-dir", str(output), *self.connection_args()]
+                if profile is not None:
+                    arguments += ["--generation-settings", json.dumps(profile)]
+                with patch.object(run_benchmark, "run_command", side_effect=self.automation_worker):
+                    self.assertEqual(run_benchmark.main(arguments), 1 if refusal else 0)
+                path = next(output.glob("tester_*/report.json"))
+                report = json.loads(path.read_text(encoding="utf-8-sig"))
+                reports.append((path, report))
+                self.assertEqual(report["html_export"]["status"], "created")
+                self.assertTrue(path.with_name("report.md").is_file())
+                self.assertTrue(path.with_name("summary.csv").is_file())
+                html = path.parent.joinpath(report["html_export"]["path"]).read_text(encoding="utf-8")
+                data = json.loads(re.search(r'<script id="benchmark-data" type="application/json">(.*?)</script>', html, re.S).group(1))
+                self.assertEqual(len(data["entries"][0]["segments"]), 2)
+                self.assertEqual([s["id"] for s in data["entries"][0]["segments"]], ["001", "002"])
+                self.assertEqual(report["runs"][0]["statistics"]["successful_segments"], 0 if refusal else 2)
+                server = report["runs"][0]["model_settings"]["snapshots"][0]["server"]
+                self.assertEqual(server["status"], "partial" if catalog else "unavailable")
+                self.assertEqual(server["load_settings"], {})
+                self.assertNotIn("inherited_defaults", server)
+                if name == "reasoning":
+                    self.assertEqual(report["max_tokens"], 1024)
+                    self.assertIsNone(report["temperature"])
+                    self.assertTrue(all(s["model"] == "server/model-revision" for s in report["runs"][0]["segments"]))
+                elif not response_model:
+                    self.assertTrue(all(s["model"] == "model-a" for s in report["runs"][0]["segments"]))
+                if refusal:
+                    self.assertTrue(all(s["comet_score"] is None for s in report["runs"][0]["segments"]))
+
+        comparison = compare_models.build_comparison(reports)
+        destination = compare_models.write_comparison(comparison, self.root / "mixed-comparison")
+        self.assertEqual(len(comparison["entries"]), 4)
+        self.assertEqual(len(comparison["heatmap_groups"]), 2)
+        self.assertTrue(destination.is_file())
+        for filename in ("comparison.json", "summary.csv", "prompt_summary.csv", "segments.csv", "heatmaps.csv"):
+            self.assertTrue(destination.with_name(filename).is_file())
+        for entry in comparison["entries"]:
+            self.assertTrue(destination.parent.joinpath(entry["artifact_links"]["Model settings"]).is_file())
+        self.assert_secret_absent()
 
     def test_automation_and_resume_generate_comparisons_without_native_model_management(self):
         config = self.root / "experiment.json"

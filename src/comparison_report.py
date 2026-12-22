@@ -7,7 +7,7 @@ from src.design_system import SCORE_DIGITS, TIME_DIGITS
 from export_html import STYLE
 from src.benchmark_reports import COLUMN_EXPLANATIONS
 from src.classification import REPORT_SCOPES
-from src.model_settings import SETTINGS_NOTE, settings_rows, setting_value
+from src.model_settings import SETTINGS_NOTE, captured_snapshots, settings_rows, setting_value
 from src.report_dashboard import STYLE as REVIEW_STYLE, SCRIPT as REVIEW_SCRIPT, dashboard, header as review_header
 
 
@@ -114,20 +114,25 @@ def comparison_tables(report, *, prompts=False, classification="combined"):
 def model_settings_catalog(report):
     overview, details = [], []
     for entry in report["entries"]:
-        snapshots = (entry.get("model_settings") or {}).get("snapshots", [])
+        snapshots = captured_snapshots(entry.get("model_settings"))
         latest = snapshots[-1] if snapshots else {}
-        server = latest.get("server", {})
-        metadata = server.get("model", {})
-        parameters = latest.get("request", {}).get("parameters", {})
+        server = latest.get("server") or {}
+        metadata = server.get("model") or {}
+        parameters = (latest.get("request") or {}).get("parameters")
         settings = entry["comparison_settings"]
-        seed = (setting_value(parameters["seed"]) if "seed" in parameters else "Not supplied") if snapshots else setting_value(settings.get("seed"))
+        def request_value(key):
+            if not isinstance(parameters, dict):
+                return setting_value(settings.get(key))
+            value = parameters.get(key)
+            if key == "max_tokens" and parameters.get("max_completion_tokens") is not None:
+                value = parameters["max_completion_tokens"]
+            return setting_value(value) if value is not None else "Not supplied"
         overview.append(("", [], [escape(value) for value in (
             entry["model"], entry["workflow"], entry["instruction_variant"],
             setting_value(metadata.get("quantization")),
-            setting_value(server.get("load_settings", {}).get("context_length")),
-            setting_value(parameters.get("max_tokens", settings.get("max_tokens"))),
-            setting_value(parameters.get("temperature", settings.get("temperature"))),
-            seed, server.get("status", "Not recorded"), len(snapshots),
+            setting_value((server.get("load_settings") or {}).get("context_length")),
+            request_value("max_tokens"), request_value("temperature"), request_value("seed"),
+            server.get("status") or "Not recorded", len(snapshots),
         )]))
         captures = []
         for index, snapshot in enumerate(snapshots, 1):
@@ -139,7 +144,7 @@ def model_settings_catalog(report):
         details.append(f'<details><summary>{escape(entry["model"])} · {escape(entry["workflow"])} · {escape(entry["instruction_variant"])}</summary>{download}'
                        + ("".join(captures) or '<p>No settings snapshot was recorded. Historical loaded settings are unavailable.</p>') + '</details>')
     return ('<details id="model-settings"><summary>Model and request settings</summary><p>' + escape(SETTINGS_NOTE)
-            + '</p><p>All selected workflows are listed, across comparison groups. The overview shows the latest snapshot per instruction; expand the history for earlier translation attempts. Rows without snapshots show saved benchmark request settings only.</p>'
+            + '</p><p>All selected workflows are listed, across comparison groups. The overview shows the latest snapshot per instruction; expand the history for earlier translation attempts. Rows without a request capture show saved benchmark request settings only. Not supplied means the parameter was omitted from the captured request.</p>'
             + table(["Model", "Workflow", "Instruction", "Quantization", "Loaded context", "Max tokens", "Temperature", "Seed", "Metadata status", "Snapshots"], overview, "model-settings-overview")
             + '<details><summary>Full settings and snapshot history</summary>' + "".join(details) + '</details></details>')
 

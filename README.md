@@ -204,6 +204,8 @@ New chat, TranslateGemma and TildeOpen runs use temperature 0, seed 42 and the e
 
 Each instruction's translation CSV has an adjacent `*.model_settings.json` file, saved atomically **before the first translation request**. Compatible mode reads `/v1/models` and marks loaded configuration unavailable. With `--provider lmstudio`, the runner reads [native model metadata](https://lmstudio.ai/docs/developer/rest/list) at `/api/v1/models`, falling back to `/api/v0/models` for older servers. Only an exact matching ID, key, selected variant or instance is used; another model's settings are never substituted. The backend and credential variable name are recorded alongside request parameters; credential values are excluded.
 
+Report generation also works when model metadata is unavailable or optional settings blocks are null. Missing metadata stays unavailable. The comparison overview uses captured `max_tokens` or `max_completion_tokens` and labels omitted sampling parameters **Not supplied**; it uses saved benchmark settings only when no request parameters were captured. Refused or failed translations remain visible without invented quality scores.
+
 Snapshots include:
 
 - Model identity, quantization, architecture, file format, parameter count and file size where exposed.

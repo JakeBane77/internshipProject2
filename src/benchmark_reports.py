@@ -92,7 +92,7 @@ def save_checkpoint(report, folder):
 
 def save_reports(report, folder):
     """Render final CSV and Markdown alongside the JSON checkpoint."""
-    from src.model_settings import SETTINGS_NOTE, settings_rows, setting_value
+    from src.model_settings import SETTINGS_NOTE, captured_snapshots, settings_rows, setting_value
     save_checkpoint(report, folder)
     runs = report["runs"]
     common = report["common_scored_ids"]
@@ -120,7 +120,7 @@ def save_reports(report, folder):
         lines.extend([f"[Frozen prompt library (JSON)]({report['prompt_catalog']})", ""])
     settings_lines = ["## Model and request settings", "", SETTINGS_NOTE, ""]
     for run in runs:
-        snapshots = run.get("model_settings", {}).get("snapshots", [])
+        snapshots = captured_snapshots(run.get("model_settings"))
         settings_lines.extend([f"### Settings for run {run['run_number']}: {cell(run['instruction_variant'])}", ""])
         if not snapshots:
             settings_lines.extend(["No settings snapshot was recorded for this run. Historical settings cannot be reconstructed from the current server.", ""])

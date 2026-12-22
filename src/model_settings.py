@@ -199,9 +199,10 @@ def save_snapshot(output, base_url, model, timeout, prompt_format, variant, endp
 
 def settings_rows(snapshot):
     """Shared human-readable rows for benchmark and cross-model reports."""
-    server = snapshot.get("server", {})
-    model = server.get("model", {})
+    server = snapshot.get("server") or {}
+    model = server.get("model") or {}
     instance = server.get("selected_instance") or {}
+    request = snapshot.get("request") or {}
     rows = [("Capture", "Captured at (UTC)", snapshot.get("captured_at_utc")),
             ("Capture", "API backend", snapshot.get("provider", "lmstudio")),
             ("Capture", "Metadata status", server.get("status")),
@@ -216,19 +217,24 @@ def settings_rows(snapshot):
         rows.append(("Model", label, value))
     rows.extend([("Loaded instance", "Instance ID", instance.get("id")),
                  ("Loaded instance", "Engine", instance.get("engine"))])
-    rows.extend(("Load configuration", key, value) for key, value in server.get("load_settings", {}).items())
+    rows.extend(("Load configuration", key, value) for key, value in (server.get("load_settings") or {}).items())
     if server.get("inherited_defaults"):
         rows.append(("Saved GUI defaults (declared)", "Status", server.get("inherited_defaults_note")))
         rows.extend(("Saved GUI defaults (declared)", key, value) for key, value in server["inherited_defaults"].items())
-    rows.extend([("Request", "Endpoint", snapshot.get("request", {}).get("endpoint")),
+    rows.extend([("Request", "Endpoint", request.get("endpoint")),
                  ("Request", "Prompt format", snapshot.get("prompt_format")),
                  ("Request", "Instruction", snapshot.get("instruction_variant")),
                  ("Request", "HTTP timeout (s)", snapshot.get("request_timeout_seconds"))])
-    rows.extend(("Request parameter", key, value) for key, value in snapshot.get("request", {}).get("parameters", {}).items())
+    rows.extend(("Request parameter", key, value) for key, value in (request.get("parameters") or {}).items())
     rows.extend(("Retry policy", key, value) for key, value in (snapshot.get("retry_policy") or {}).items())
-    for warning in server.get("warnings", []):
+    for warning in server.get("warnings") or []:
         rows.append(("Capture", "Notice", warning))
     return rows
+
+
+def captured_snapshots(settings):
+    """Missing/nullable optional history in a report means no recorded captures."""
+    return (settings or {}).get("snapshots") or []
 
 
 def setting_value(value):

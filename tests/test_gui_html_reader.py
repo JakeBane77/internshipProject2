@@ -255,6 +255,43 @@ class NativeHTMLReaderTests(unittest.TestCase):
         self.assertIn("HTML reader model", state["text"])
         self.assertEqual(self.callbacks, [])
 
+    def test_compatible_benchmark_and_comparison_render_nullable_settings_and_omitted_sampling(self):
+        from test_report_dashboard import ReviewDashboardTests
+        from src.benchmark_reports import save_reports
+        import compare_models
+        import export_html
+
+        fixtures = ReviewDashboardTests()
+        fixtures.setUp()
+        self.addCleanup(fixtures.doCleanups)
+        reports = []
+        for index, name in enumerate(("Compatible model", "Unavailable metadata")):
+            path, report = fixtures.fixtures.workflow(name=f"compatible-{index}", model=name)
+            report.update(provider="openai", temperature=None, seed=None, max_tokens=1024,
+                          generation_settings={"temperature": None, "seed": None, "max_completion_tokens": 1024})
+            report["runs"][0]["model_settings"] = {"snapshots": [{
+                "provider": "openai", "request": {"parameters": {"max_completion_tokens": 1024}},
+                "server": {"status": "partial" if index == 0 else "unavailable", "load_settings": None,
+                           "model": {"id": name, "quantization": None} if index == 0 else None}}]}
+            save_reports(report, path.parent)
+            reports.append((path, report))
+
+        single, _, _ = export_html.export_report(reports[0][0].with_name("report.md"))
+        comparison = compare_models.build_comparison(reports)
+        combined = compare_models.write_comparison(comparison, fixtures.root / "compatible-comparison")
+        for destination in (single, combined):
+            with self.subTest(report=destination.name):
+                _, reader = self.open(destination)
+                state = self.evaluate(reader, "({controls:document.querySelectorAll('#review-models button').length, prompts:document.getElementById('review-prompt').options.length, sources:document.getElementById('review-case').options.length, text:document.getElementById('review-dashboard').innerText})")
+                self.assertGreater(state["controls"], 0)
+                self.assertGreater(state["prompts"], 0)
+                self.assertEqual(state["sources"], 3)
+                self.assertIn("Compatible model", state["text"])
+                self.assertIn("temperature not supplied", state["text"])
+                self.assertIn("max tokens 1024", state["text"])
+                self.assertIn("Hello 3", state["text"])
+                self.assertEqual(self.callbacks, [])
+
 
 if __name__ == "__main__":
     unittest.main()
