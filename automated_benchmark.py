@@ -1,4 +1,4 @@
-"""Run configured models/datasets sequentially, unload before scoring, then compare this session."""
+"""Benchmark and compare configured models/datasets; optionally manage native LM Studio loads."""
 
 import argparse
 import csv
@@ -8,7 +8,6 @@ import sys
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import compare_models
 import prompts
@@ -18,6 +17,8 @@ import translate
 from model_manager import DEFAULT_BASE_URL, DEFAULT_LOAD_SETTINGS, ModelManager, save_json, utc_now, validate_settings
 from src.benchmark_reports import save_checkpoint
 from src.model_settings import DEFAULT_GENERATION_SETTINGS, generation_settings
+from src.model_settings import OPENAI_GENERATION_SETTINGS
+from src.api_connection import (add_connection_arguments, api_connection, validate_base_url, validate_key_env)
 from src.translation_resume import completed, file_hash, output_lock, read_checkpoint
 from src.api_retries import DEFAULT_RETRY_POLICY, NO_RETRIES, retry_policy
 
@@ -53,7 +54,7 @@ def load_config(path):
         return result
     document = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
     allowed = {"version", "models", "datasets", "instructions", "load_settings", "generation_settings",
-               "benchmark", "base_url", "unload_existing_models", "continue_on_error", "retry_policy"}
+               "benchmark", "base_url", "unload_existing_models", "continue_on_error", "retry_policy", "provider", "api_key_env"}
     if not isinstance(document, dict) or set(document) - allowed:
         raise ValueError("Config must be a JSON object with supported experiment keys")
     if type(document.get("version", 1)) is not int or document.get("version", 1) != 1:
@@ -72,6 +73,12 @@ def load_config(path):
 def configuration(args):
     config_path = args.config.expanduser().resolve()
     document = load_config(config_path)
+    provider = getattr(args, "provider", None) or document.get("provider", "openai")
+    if provider not in ("openai", "lmstudio"):
+        raise ValueError("Provider must be openai or lmstudio")
+    key_env = validate_key_env(getattr(args, "api_key_env", None) or document.get("api_key_env", "OPENAI_API_KEY"))
+    if provider == "openai" and args.context_length is not None:
+        raise ValueError("--context-length requires --provider lmstudio; compatible servers manage their own load configuration")
     specs = [{"model": spec} if isinstance(spec, str) else deepcopy(spec) for spec in document["models"]]
     for spec in specs:
         if (not isinstance(spec, dict) or not isinstance(spec.get("model"), str) or not spec["model"].strip()
@@ -89,15 +96,11 @@ def configuration(args):
         datasets.append(str((path if args.datasets or path.is_absolute() else config_path.parent / path).resolve()))
     instructions = list(args.instructions) if args.instructions is not None else deepcopy(document.get("instructions", list(prompts.DEFAULT_INSTRUCTIONS)))
     shared_load = validate_settings({**DEFAULT_LOAD_SETTINGS, **document.get("load_settings", {})})
-    shared_generation = generation_settings({**DEFAULT_GENERATION_SETTINGS, **document.get("generation_settings", {})})
+    baseline_generation = DEFAULT_GENERATION_SETTINGS if provider == "lmstudio" else OPENAI_GENERATION_SETTINGS
+    shared_generation = generation_settings({**baseline_generation, **document.get("generation_settings", {})})
     network_policy = retry_policy(document.get("retry_policy", DEFAULT_RETRY_POLICY))
     base_url = args.base_url or document.get("base_url", DEFAULT_BASE_URL)
-    if not isinstance(base_url, str):
-        raise ValueError("base_url must be an HTTP or HTTPS URL")
-    address = urlsplit(base_url)
-    if address.scheme not in ("http", "https") or not address.hostname or address.query or address.fragment:
-        raise ValueError("base_url must be an HTTP or HTTPS URL without a query or fragment")
-    address.port  # Validate malformed ports before creating a session or contacting the server.
+    base_url = validate_base_url(base_url)
     options = {**BENCHMARK_SETTINGS, **document.get("benchmark", {})}
     if isinstance(options["comet_model"], str) and options["comet_model"].endswith(".ckpt"):
         options["comet_model"] = str((config_path.parent / options["comet_model"]).resolve())
@@ -111,6 +114,8 @@ def configuration(args):
         if args.context_length is not None:
             spec["load_settings"]["context_length"] = args.context_length
         validate_settings(spec["load_settings"])
+        if provider == "openai":
+            spec["load_settings"] = {}
         selected = args.instructions if args.instructions is not None else spec.get("instructions", instructions)
         if selected is not None:
             if not isinstance(selected, (list, tuple)) or not selected:
@@ -139,9 +144,11 @@ def configuration(args):
         if any(not row["reference"].strip() for row in rows):
             raise ValueError(f"Every row needs a Lithuanian reference: {path}")
     return {"models": specs, "datasets": datasets, "instructions": instructions, "benchmark": options,
+            "provider": provider, "api_key_env": key_env,
+            "model_management": "native" if provider == "lmstudio" else "server_managed",
             "base_url": base_url, "limit_rows": args.limit_rows,
             "retry_policy": network_policy, "config_file": str(config_path), "config_sha256": file_hash(config_path),
-            "unload_existing_models": document.get("unload_existing_models", True) and not args.keep_other_models,
+            "unload_existing_models": provider == "lmstudio" and document.get("unload_existing_models", True) and not args.keep_other_models,
             "continue_on_error": document.get("continue_on_error", True) and not args.fail_fast}
 
 
@@ -210,8 +217,10 @@ def translations_complete(path):
 
 def benchmark_arguments(session, folder, job, workflow, *, base_url, timeout, translation_only=False):
     options = session["configuration"]["benchmark"]
+    connection = ["--provider", session["configuration"].get("provider", "lmstudio"),
+                  "--api-key-env", session["configuration"].get("api_key_env", "OPENAI_API_KEY")]
     if workflow:
-        return ["--resume", str(workflow), "--base-url", base_url, "--timeout", str(timeout), *(["--translate-only"] if translation_only else [])]
+        return ["--resume", str(workflow), "--base-url", base_url, "--timeout", str(timeout), *connection, *(["--translate-only"] if translation_only else [])]
     command = ["--model", job["model"], "--input", str(session_path(folder, job["input"])),
                "--output-dir", str(session_path(folder, job["workflow_parent"])), "--base-url", base_url,
                "--timeout", str(timeout), "--comet-model", options["comet_model"],
@@ -223,6 +232,7 @@ def benchmark_arguments(session, folder, job, workflow, *, base_url, timeout, tr
     if job["max_tokens"] is not None:
         command.extend(["--max-tokens", str(job["max_tokens"])])
     command.extend(["--generation-settings", json.dumps(job.get("generation_settings") or {})])
+    command.extend(connection)
     command.extend(["--retry-policy", json.dumps(session["configuration"].get("retry_policy") or NO_RETRIES)])
     if translation_only:
         command.append("--translate-only")
@@ -234,7 +244,8 @@ def benchmark_arguments(session, folder, job, workflow, *, base_url, timeout, tr
 
 
 def run_session(folder, session, *, base_url=None, timeout=None, manager=None, benchmark_runner=None):
-    with run_benchmark.saved_prompt_catalog(session, folder):
+    config = session["configuration"]
+    with api_connection(config.get("provider", "lmstudio"), config.get("api_key_env", "OPENAI_API_KEY")), run_benchmark.saved_prompt_catalog(session, folder):
         return _run_session(folder, session, base_url=base_url, timeout=timeout, manager=manager, benchmark_runner=benchmark_runner)
 
 
@@ -242,14 +253,17 @@ def _run_session(folder, session, *, base_url=None, timeout=None, manager=None, 
     # Keep new and resumed sessions self-contained, including older manifests with external destinations.
     session["comparison_dir"] = str(folder.resolve())
     config = session["configuration"]
-    base_url = base_url or config["base_url"]
+    base_url = validate_base_url(base_url or config["base_url"])
     timeout = timeout if timeout is not None else config["benchmark"]["timeout"]
-    manager = manager or ModelManager(base_url, timeout)
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("Timeout must be a positive finite number")
+    native = config.get("provider", "lmstudio") == "lmstudio"
+    manager = (manager or ModelManager(base_url, timeout)) if native else None
     benchmark_runner = benchmark_runner or run_benchmark.main
     previous_events = list(session.get("model_events", []))
 
     def checkpoint():
-        session["model_events"] = previous_events + manager.events
+        session["model_events"] = previous_events + (manager.events if manager else [])
         session["updated_at_utc"] = utc_now()
         save_json(folder / "automation.json", session)
 
@@ -267,6 +281,8 @@ def _run_session(folder, session, *, base_url=None, timeout=None, manager=None, 
                 continue
             job["status"] = "pending"
             if workflow and translations_complete(workflow):
+                continue
+            if not native:
                 continue
             if records is None:
                 records = manager.list_models()
@@ -308,13 +324,14 @@ def _run_session(folder, session, *, base_url=None, timeout=None, manager=None, 
             receipt, scorable, stop_after_batch = None, [], False
             try:
                 checkpoint()
-                if any(needs_translation.values()):
+                if native and any(needs_translation.values()):
                     receipt = manager.load(jobs[0]["model"], jobs[0]["load_settings"], replace_loaded=config["unload_existing_models"])
                     receipt_path = folder / "model_management" / f"{batch['id']}.json"
                     save_json(receipt_path, receipt)
                     batch["model_load"] = receipt_path.relative_to(folder).as_posix()
-                elif any(item.get("model_load") and not item.get("model_unloaded_before_scoring") for item in previous.values()):
+                elif native and any(item.get("model_load") and not item.get("model_unloaded_before_scoring") for item in previous.values()):
                     manager.pending_model = jobs[0]["model"]
+                batch["model_management"] = "native" if native else "server_managed"
                 batch["status"] = "translating"
                 checkpoint()
                 for job in jobs:
@@ -322,7 +339,9 @@ def _run_session(folder, session, *, base_url=None, timeout=None, manager=None, 
                     workflow = find_workflow(folder, job)
                     if needs_translation[job["id"]]:
                         job["status"] = "translating"
-                        attempt["model_load"] = batch["model_load"]
+                        if native:
+                            attempt["model_load"] = batch["model_load"]
+                        attempt["model_management"] = batch["model_management"]
                         checkpoint()
                         print(f"\n{job['id']}/{len(session['jobs'])}: {job['model']} / {job['input']}", flush=True)
                         code = benchmark_runner(benchmark_arguments(session, folder, job, workflow, base_url=base_url,
@@ -356,7 +375,7 @@ def _run_session(folder, session, *, base_url=None, timeout=None, manager=None, 
                 print(f"Batch {batch['id']} failed: {error}", file=sys.stderr, flush=True)
             finally:
                 try:
-                    unloaded = manager.cleanup()
+                    unloaded = manager.cleanup() if native else []
                 except (OSError, RuntimeError, ValueError) as error:
                     cleanup_failed, unloaded = True, []
                     batch["cleanup_error"] = str(error)
@@ -365,16 +384,17 @@ def _run_session(folder, session, *, base_url=None, timeout=None, manager=None, 
                 for job in jobs:
                     attempt = attempts[job["id"]]
                     workflow = find_workflow(folder, job)
-                    if not cleanup_failed:
+                    if native and not cleanup_failed:
                         attempt["model_unloaded_before_scoring"] = True
                     if workflow:
                         report = json.loads(workflow.read_text(encoding="utf-8-sig"))
                         report.setdefault("automation_attempts", []).append({"session": str(folder), "job": job["id"],
                             "batch": batch["id"], "model_load": receipt if needs_translation[job["id"]] else None,
+                            "model_management": "native" if native else "server_managed",
                             "unloaded_before_scoring": unloaded, "ready_for_scoring_at_utc": utc_now() if not cleanup_failed else None})
                         save_checkpoint(report, workflow.parent)
                     attempt["finished_at_utc"] = utc_now()
-                batch["unloaded_at_utc"] = utc_now() if not cleanup_failed else None
+                batch["unloaded_at_utc"] = utc_now() if native and not cleanup_failed else None
                 checkpoint()
             if interrupted or cleanup_failed:
                 batch["status"] = "interrupted" if interrupted else "failed"
@@ -448,9 +468,11 @@ def main(argv=None):
 
 def _main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    add_connection_arguments(parser, provider_default=None)
+    parser.set_defaults(api_key_env=None)
     parser.add_argument("--prompts-file", type=Path, help="JSON prompt library; sessions save a frozen copy")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Experiment JSON; relative dataset paths resolve from this file")
-    parser.add_argument("--models", nargs="+", help="Override configured downloaded model keys")
+    parser.add_argument("--models", nargs="+", help="Override configured server model IDs (downloaded keys in native mode)")
     parser.add_argument("--datasets", nargs="+", type=Path, help="Override configured input CSVs (relative to working directory)")
     parser.add_argument("--instructions", nargs="+", help="Override configured instruction presets")
     parser.add_argument("--base-url")
@@ -471,15 +493,17 @@ def _main(argv=None):
     args = parser.parse_args(argv)
     if args.resume:
         supplied = argv if argv is not None else sys.argv[1:]
-        allowed = {"--resume", "--base-url", "--timeout"}
+        allowed = {"--resume", "--base-url", "--timeout", "--api-key-env"}
         if any(item.startswith("--") and item.split("=", 1)[0] not in allowed for item in supplied):
-            parser.error("--resume uses the saved configuration; only --base-url and --timeout may be overridden")
+            parser.error("--resume uses the saved configuration; only --base-url, --timeout and --api-key-env may be overridden")
         path = args.resume if args.resume.name == "automation.json" else args.resume / "automation.json"
         folder = path.parent.resolve()
         with output_lock(path):
             session = json.loads(path.read_text(encoding="utf-8-sig"))
             if session.get("version") != 1:
                 raise ValueError("Unsupported automation session version")
+            if args.api_key_env is not None:
+                session["configuration"]["api_key_env"] = validate_key_env(args.api_key_env)
             return run_session(folder, session, base_url=args.base_url, timeout=args.timeout)
     config = configuration(args)
     if args.dry_run:
@@ -487,7 +511,8 @@ def _main(argv=None):
         return 0
     folder, session = new_session(config, args.output_dir)
     print(f"Automation session: {folder}", flush=True)
-    print("Load policy: unload existing language models before each load; embeddings are retained." if config["unload_existing_models"] else "Load policy: retain other language models.", flush=True)
+    print("Load policy: server managed; native load/unload settings are not applied." if config["provider"] == "openai" else
+          "Load policy: unload existing language models before each load; embeddings are retained." if config["unload_existing_models"] else "Load policy: retain other language models.", flush=True)
     with output_lock(folder / "automation.json"):
         return run_session(folder, session)
 

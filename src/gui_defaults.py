@@ -78,6 +78,7 @@ def workflow_defaults(name, options=None, cwd=ROOT):
     defaults = {control.option: DefaultHint("Not set") for control in (*form.paths, *form.values)}
     defaults.update({control.option: False for control in form.flags})
     defaults.update({"--base-url": "http://127.0.0.1:1234", "--timeout": baseline["timeout"],
+                     "--provider": "openai", "--api-key-env": "OPENAI_API_KEY",
                      "--output-dir": str(ROOT / "results"), "--results-dir": str(ROOT / "results")})
     catalog_defaults = list(prompts.DEFAULT_INSTRUCTIONS)
     if any(control.option == "--prompts-file" for control in form.paths):
@@ -87,9 +88,9 @@ def workflow_defaults(name, options=None, cwd=ROOT):
     if name == "Run benchmark":
         instructions = catalog_defaults
         defaults.update({"--input": str(ROOT / "data" / "sample.csv"),
-                         "--model": DefaultHint("Automatic: single loaded model"),
+                         "--model": DefaultHint("Automatic: single advertised model"),
                          "--max-tokens": baseline["max_tokens"], "--instructions": instructions,
-                         "--generation-settings": literal_default("src/model_settings.py", "DEFAULT_GENERATION_SETTINGS"),
+                         "--generation-settings": literal_default("src/model_settings.py", "DEFAULT_GENERATION_SETTINGS" if options.get("--provider", "openai") == "lmstudio" else "OPENAI_GENERATION_SETTINGS"),
                          "--retry-policy": literal_default("src/api_retries.py", "DEFAULT_RETRY_POLICY")})
         for key in ("comet_model", "comet_device", "comet_batch_size"):
             defaults["--" + key.replace("_", "-")] = baseline[key]
@@ -107,6 +108,8 @@ def workflow_defaults(name, options=None, cwd=ROOT):
                          "--datasets": [str(_path(value, config_path.parent).resolve()) for value in document.get("datasets", [])],
                          "--models": [model["model"] for model in models],
                          "--base-url": document.get("base_url", defaults["--base-url"]),
+                         "--provider": document.get("provider", "openai"),
+                         "--api-key-env": document.get("api_key_env", "OPENAI_API_KEY"),
                          "--offline": benchmark["offline"], "--no-html": not benchmark["html_enabled"],
                          "--keep-other-models": not document.get("unload_existing_models", True),
                          "--fail-fast": not document.get("continue_on_error", True),
@@ -146,9 +149,13 @@ def workflow_defaults(name, options=None, cwd=ROOT):
             document = _read_document(path)
             if name == "Resume automated benchmark":
                 config = document.get("configuration", {})
+                defaults["--provider"] = config.get("provider", "lmstudio")
+                defaults["--api-key-env"] = config.get("api_key_env", "OPENAI_API_KEY")
                 defaults["--base-url"] = config.get("base_url", defaults["--base-url"])
                 defaults["--timeout"] = config.get("benchmark", {}).get("timeout", baseline["timeout"])
             else:
+                defaults["--provider"] = document.get("provider", "lmstudio")
+                defaults["--api-key-env"] = document.get("api_key_env", "OPENAI_API_KEY")
                 defaults["--base-url"] = document.get("base_url", defaults["--base-url"])
                 defaults["--timeout"] = document.get("request_timeout_seconds", baseline["timeout"])
                 defaults["--offline"] = document.get("comet_offline", False)
@@ -168,6 +175,8 @@ def workflow_defaults(name, options=None, cwd=ROOT):
         defaults["--input"] = str(path) if path else DefaultHint("Latest report.md (none found)")
         defaults["--output-dir"] = DefaultHint("New html_report_* folder beside the report")
     elif name in {"List models", "Model settings", "Load model", "Unload model"}:
+        if name in {"Load model", "Unload model"}:
+            defaults["--provider"] = "lmstudio"
         defaults["--output"] = DefaultHint("Terminal only; response is not saved")
         if name != "List models":
             defaults["model"] = DefaultHint("Required: loaded instance ID" if name == "Unload model" else "Required: model key / instance ID")
@@ -175,4 +184,7 @@ def workflow_defaults(name, options=None, cwd=ROOT):
             for key, value in literal_default("model_manager.py", "DEFAULT_LOAD_SETTINGS").items():
                 defaults["--" + key.replace("_", "-")] = value
             defaults["--num-experts"] = DefaultHint("Model default (MoE only)")
+    provider = options.get("--provider") or defaults.get("--provider", "openai")
+    if provider == "openai" and "--context-length" in defaults:
+        defaults["--context-length"] = DefaultHint("Server managed (LM Studio only)")
     return deepcopy(defaults)

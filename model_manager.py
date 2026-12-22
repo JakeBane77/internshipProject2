@@ -1,4 +1,4 @@
-"""Inspect, configure, load and unload downloaded LM Studio models through its native v1 API."""
+"""Inspect server models through a compatible API; optionally load/unload native LM Studio instances."""
 
 import argparse
 import json
@@ -10,6 +10,8 @@ from time import monotonic, sleep
 from src.model_settings import fetch_metadata
 from src.translation_resume import atomic_text
 from translate import request_json
+from src.api_connection import (add_connection_arguments, api_connection, api_url,
+                                list_openai_models, validate_base_url)
 
 
 DEFAULT_BASE_URL = "http://127.0.0.1:1234"
@@ -63,14 +65,14 @@ class ModelManager:
     def __init__(self, base_url=DEFAULT_BASE_URL, timeout=300, *, poll_interval=.25):
         if timeout <= 0 or poll_interval < 0:
             raise ValueError("Timeout must be positive and poll_interval nonnegative")
-        self.base_url, self.timeout = base_url.rstrip("/"), timeout
+        self.base_url, self.timeout = validate_base_url(base_url), timeout
         self.poll_interval = poll_interval
         self.events = []
         self.owned_instances = set()
         self.pending_model = None
 
     def list_models(self):
-        response = request_json(f"{self.base_url}/api/v1/models", timeout=self.timeout)
+        response = request_json(api_url(self.base_url, "/api/v1/models"), timeout=self.timeout)
         if not isinstance(response, dict) or not isinstance(response.get("models"), list):
             raise RuntimeError("Model management requires LM Studio's native /api/v1/models API")
         return response["models"]
@@ -87,7 +89,10 @@ class ModelManager:
         return matches[0]
 
     def settings(self, model):
-        metadata = fetch_metadata(self.base_url, model, self.timeout)
+        # This class manages native instances even when called outside its CLI.
+        from src.api_connection import current_connection
+        with api_connection("lmstudio", current_connection().api_key_env):
+            metadata = fetch_metadata(self.base_url, model, self.timeout)
         if metadata["status"] == "unavailable":
             raise RuntimeError("Could not capture selected model settings: " + "; ".join(metadata["warnings"]))
         return {"captured_at_utc": utc_now(), "requested_model": model, "server": metadata}
@@ -97,7 +102,7 @@ class ModelManager:
         self.events.append(event)
         started = monotonic()
         try:
-            response = request_json(f"{self.base_url}/api/v1/models/{operation}", payload, timeout=self.timeout)
+            response = request_json(api_url(self.base_url, f"/api/v1/models/{operation}"), payload, timeout=self.timeout)
             event.update(status="completed", response=response)
             return response
         except BaseException as error:
@@ -175,7 +180,14 @@ class ModelManager:
 
 
 def main(argv=None):
+    from src.api_connection import connection_from_cli
+    with connection_from_cli(argv):
+        return _main(argv)
+
+
+def _main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    add_connection_arguments(parser)
     parser.add_argument("action", choices=("list", "settings", "load", "unload"), nargs="?", default="list")
     parser.add_argument("model", nargs="?", help="Downloaded model key for load/settings, exact instance ID for unload")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
@@ -191,8 +203,22 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action != "list" and not args.model:
         parser.error("This action requires a model/instance ID")
+    if args.provider == "openai" and (args.keep_other_models or any(
+            getattr(args, key) is not None for key in INTEGER_SETTINGS | BOOLEAN_SETTINGS | STRING_SETTINGS)):
+        parser.error("Native load settings require --provider lmstudio; compatible endpoints do not apply them")
     manager = ModelManager(args.base_url, args.timeout)
-    if args.action == "list":
+    if args.provider == "openai":
+        if args.action in {"load", "unload"}:
+            parser.error("Loading/unloading is unavailable through OpenAI-compatible endpoints. Use --provider lmstudio for native local management.")
+        if args.action == "list":
+            result = {"data": list_openai_models(args.base_url, args.timeout)}
+        else:
+            metadata = fetch_metadata(args.base_url, args.model, args.timeout)
+            if metadata["status"] == "unavailable":
+                raise RuntimeError("Could not capture selected model metadata: " + "; ".join(metadata["warnings"]))
+            result = {"captured_at_utc": utc_now(), "requested_model": args.model,
+                      "server": metadata}
+    elif args.action == "list":
         result = {"models": manager.list_models()}
     elif args.action == "settings":
         result = manager.settings(args.model)

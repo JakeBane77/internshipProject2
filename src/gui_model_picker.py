@@ -1,4 +1,4 @@
-"""Asynchronous, read-only LM Studio model discovery for editable GUI fields."""
+"""Asynchronous, read-only compatible/native model discovery for editable GUI fields."""
 
 import math
 import queue
@@ -7,9 +7,9 @@ import threading
 import tkinter as tk
 from dataclasses import dataclass
 from tkinter import ttk
-from urllib.parse import urlsplit
 
 from model_manager import ModelManager
+from src.api_connection import api_connection, list_openai_models, validate_base_url
 from src.design_system import COLORS
 from src.gui_defaults import DefaultHint
 from src.gui_records import friendly_model
@@ -25,12 +25,17 @@ class AvailableModel:
     context: str
 
 
-def available_models(base_url, timeout, mode="benchmark"):
-    address = urlsplit(base_url)
-    if address.scheme not in {"http", "https"} or not address.hostname or address.query or address.fragment:
-        raise ValueError("Enter an HTTP or HTTPS LM Studio server address.")
-    address.port
-    records = ModelManager(base_url, timeout=timeout).list_models()
+def available_models(base_url, timeout, mode="benchmark", *, provider="openai", api_key_env="OPENAI_API_KEY"):
+    base_url = validate_base_url(base_url)
+    with api_connection(provider, api_key_env):
+        if provider == "openai":
+            if mode in {"load", "unload"}:
+                raise ValueError("Loading and unloading require the lmstudio backend.")
+            records = list_openai_models(base_url, timeout)
+            return sorted([AvailableModel(record.get("name") or record["id"], record["id"],
+                                         "Available", "Not reported", "Not reported") for record in records],
+                          key=lambda row: (row.name.casefold(), row.value))
+        records = ModelManager(base_url, timeout=timeout).list_models()
     rows = {}
     for record in records:
         if not isinstance(record, dict) or record.get("type") not in {"llm", "vlm"}:
@@ -83,7 +88,7 @@ class ModelChooser:
                 self.refresh()
             return self.popup
         popup = self.popup = tk.Toplevel(self.entry)
-        popup.title("Available LM Studio models")
+        popup.title("Available server models")
         popup.geometry("980x500")
         popup.minsize(720, 360)
         popup.transient(self.entry.winfo_toplevel())
@@ -153,7 +158,9 @@ class ModelChooser:
         self.select_button.configure(state="disabled")
         self.last_error = None
         try:
-            base_url, timeout = self.server_settings()
+            settings = self.server_settings()
+            base_url, timeout = settings[:2]
+            provider, key_env = settings[2:] if len(settings) > 2 else ("openai", "OPENAI_API_KEY")
             timeout = float(timeout)
             if not math.isfinite(timeout) or timeout <= 0:
                 raise ValueError("Request timeout must be a positive number.")
@@ -167,11 +174,11 @@ class ModelChooser:
         self.loading = True
         self.refresh_button.configure(state="disabled")
         self.server_note.set(base_url)
-        self.status.set("Fetching available models from LM Studio…")
+        self.status.set("Fetching available models from the server…")
 
         def fetch():
             try:
-                events.put((generation, available_models(base_url, timeout, mode), None))
+                events.put((generation, available_models(base_url, timeout, mode, provider=provider, api_key_env=key_env), None))
             except Exception as error:
                 events.put((generation, [], str(error)))
 
@@ -223,14 +230,14 @@ class ModelChooser:
             if row.value in (selected or current):
                 self.table.selection_add(key)
         if self.loading:
-            self.status.set("Fetching available models from LM Studio…")
+            self.status.set("Fetching available models from the server…")
         elif self.last_error:
-            self.status.set(f"Cannot list models: {self.last_error}. Check the server address and that LM Studio's server is running.")
+            self.status.set(f"Cannot list models: {self.last_error}. Check the server address, backend, and API key environment variable.")
         elif not self.rows:
-            self.status.set("No loaded language-model instances available." if self.mode == "unload" else "No available language models were returned by LM Studio.")
+            self.status.set("No loaded language-model instances available." if self.mode == "unload" else "No available models were returned by the server.")
         else:
             self.status.set(f"{len(self.table.get_children())} of {len(self.rows)} models · " +
-                            ("Ctrl/Shift selects multiple models." if self.mode == "multiple" else "Loaded models appear first."))
+                            ("Ctrl/Shift selects multiple models." if self.mode == "multiple" else "Server-advertised models; availability and details depend on the backend."))
         self._selection_changed()
 
     def _selection_changed(self):

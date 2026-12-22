@@ -49,7 +49,7 @@ class TranslationResumeFixture(unittest.TestCase):
         return {"model": model, "choices": [choice]}
 
     def command(self, *extra, initial=False):
-        args = ["--input", str(self.source), "--output", str(self.output)]
+        args = ["--provider", "lmstudio", "--input", str(self.source), "--output", str(self.output)]
         if initial:
             args += ["--model", "model", "--instruction", "strict_json"]
         return translate.main([*args, *extra])

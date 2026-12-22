@@ -1,4 +1,4 @@
-"""Translate CSV input through LM Studio; Gemma completions use a local Jinja template."""
+"""Translate CSV input through an OpenAI-compatible API; TranslateGemma uses a local Jinja template."""
 
 import argparse
 import csv
@@ -8,18 +8,18 @@ import sys
 import prompts
 from datetime import datetime
 from functools import partial
-from http.client import HTTPException
 from pathlib import Path
 from time import perf_counter
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 from prompts import INSTRUCTION_VARIANTS, format_source_message, instruction_name
 from src.csv_io import read_csv
-from src.api_retries import (APIRequestError, DEFAULT_RETRY_POLICY, NO_RETRIES, RETRYABLE_STATUSES,
+from src.api_retries import (DEFAULT_RETRY_POLICY, NO_RETRIES,
                              attempts_path, request_with_retries, retry_policy)
 from src.classification import validate_classifications
-from src.model_settings import DEFAULT_GENERATION_SETTINGS, configured_request_builder, generation_settings, save_snapshot
+from src.api_connection import (add_connection_arguments, api_url, connection_from_cli,
+                                current_connection, list_openai_models, request_json, validate_base_url)
+from src.model_settings import default_generation_settings, effective_token_limit
+from src.model_settings import configured_request_builder, generation_settings, save_snapshot
 from src.translation_resume import (
     backup_checkpoint, completed, output_lock, read_checkpoint, request_state,
     save_rows, save_state, state_path,
@@ -89,29 +89,14 @@ def build_request(model, source, prompt_format, max_tokens, instruction=None):
     return "/v1/chat/completions", payload
 
 
-def request_json(url, payload=None, timeout=300):
-    """Send a JSON request and provide readable local-server errors."""
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-    request = Request(url, data=body, headers={"Content-Type": "application/json"})
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            return json.load(response)
-    except HTTPError as error:
-        try:
-            detail = error.read().decode("utf-8", errors="replace")
-        except (OSError, HTTPException) as read_error:
-            detail = f"Could not read error response: {read_error}"
-        from src.api_retries import retry_after_seconds
-        raise APIRequestError(f"LM Studio HTTP {error.code}: {detail}", status=error.code,
-                              retryable=error.code in RETRYABLE_STATUSES,
-                              retry_after=retry_after_seconds(error.headers.get("Retry-After") if error.headers else None)) from error
-    except (OSError, HTTPException) as error:
-        raise APIRequestError(f"Cannot reach LM Studio at {url}: {error}", retryable=True) from error
-
-
 def loaded_model(base_url, timeout):
     """Select one loaded text-generation model, including vision-language models."""
-    response = request_json(f"{base_url}/api/v0/models", timeout=timeout)
+    if current_connection().provider == "openai":
+        records = list_openai_models(base_url, timeout, get_json=lambda url, seconds: request_json(url, timeout=seconds))
+        if len(records) != 1:
+            raise ValueError(f"Specify --model MODEL_ID; server advertises {len(records)} models. Use model_manager.py list to see IDs.")
+        return records[0]["id"]
+    response = request_json(api_url(base_url, "/api/v0/models"), timeout=timeout)
     models = [
         model["id"] for model in response["data"]
         if model.get("type") in {"llm", "vlm"} and model.get("state") == "loaded"
@@ -141,15 +126,30 @@ def read_examples(path, *, require_classification=False):
 
 
 def main(argv=None, *, tilde_only=False, gemma_only=False):
-    with prompts.cli_catalog(argv):
-        return _main(argv, tilde_only=tilde_only, gemma_only=gemma_only)
+    # A standalone resume keeps its connection mode without persisting credentials.
+    preview = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    preview.add_argument("--output", type=Path)
+    parsed, _ = preview.parse_known_args(argv)
+    connection = {}
+    if parsed.output:
+        from src.model_settings import read_settings, settings_path
+        path = settings_path(parsed.output)
+        if path.is_file():
+            history = read_settings(path)["snapshots"]
+            if history:
+                connection = history[-1]
+    with connection_from_cli(argv, provider_default=connection.get("provider", "lmstudio" if connection else "openai"),
+                             key_env_default=connection.get("api_key_env", "OPENAI_API_KEY")), prompts.cli_catalog(argv):
+        return _main(argv, tilde_only=tilde_only, gemma_only=gemma_only, connection_defaults=connection)
 
 
-def _main(argv=None, *, tilde_only=False, gemma_only=False):
+def _main(argv=None, *, tilde_only=False, gemma_only=False, connection_defaults=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    add_connection_arguments(parser)
+    parser.set_defaults(provider=current_connection().provider, api_key_env=current_connection().api_key_env)
     parser.add_argument("--prompts-file", type=Path, help="JSON prompt library")
-    parser.add_argument("--base-url", default="http://127.0.0.1:1234", help="LM Studio server root URL")
-    parser.add_argument("--model", help="Model ID; defaults to the single loaded language model")
+    parser.add_argument("--base-url", default=(connection_defaults or {}).get("base_url", "http://127.0.0.1:1234"), help="Server root or OpenAI-compatible API base URL (including /v1)")
+    parser.add_argument("--model", help="Server model ID; defaults to the single advertised model (single loaded model in native mode)")
     parser.add_argument(
         "--instruction", choices=tuple(INSTRUCTION_VARIANTS),
         help="Chat/Gemma prompt ID; defaults to the standalone translation prompt in prompts.json",
@@ -173,7 +173,7 @@ def _main(argv=None, *, tilde_only=False, gemma_only=False):
     if (args.max_tokens is not None and args.max_tokens <= 0) or args.timeout <= 0:
         parser.error("--max-tokens and --timeout must be positive")
 
-    base_url = args.base_url.rstrip("/")
+    base_url = validate_base_url(args.base_url)
     saved = {}
     if args.output and state_path(args.output).exists():
         saved = json.loads(state_path(args.output).read_text(encoding="utf-8-sig"))
@@ -185,7 +185,7 @@ def _main(argv=None, *, tilde_only=False, gemma_only=False):
     if args.instruction is None and saved.get("instruction_variant") in INSTRUCTION_VARIANTS:
         args.instruction = saved["instruction_variant"]
     if args.generation_settings is None:
-        args.generation_settings = saved.get("generation_settings") if saved else dict(DEFAULT_GENERATION_SETTINGS)
+        args.generation_settings = saved.get("generation_settings") if saved else default_generation_settings()
     if args.generation_settings is not None:
         args.generation_settings = generation_settings(args.generation_settings)
     if args.retry_policy is None:
@@ -242,10 +242,11 @@ def _main(argv=None, *, tilde_only=False, gemma_only=False):
 def run_translations(args, model, prompt_format, request_builder, variant=None):
     """Run either model-specific request builder with the same output schema."""
     profile = getattr(args, "generation_settings", None)
+    args.max_tokens = effective_token_limit(profile, args.max_tokens)
     request_builder = configured_request_builder(request_builder, profile)
     resuming = bool(getattr(args, "resume", False) or (args.output and args.output.exists()))
     examples = read_examples(args.input, require_classification=not resuming)
-    base_url = args.base_url.rstrip("/")
+    base_url = validate_base_url(args.base_url)
     if variant is None:
         if prompt_format == "chat" or is_translategemma_model(model):
             variant = prompts.CATALOG["default_instruction"]
@@ -264,7 +265,7 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
 
     fields = OUTPUT_FIELDS if "classification" in examples[0] else [field for field in OUTPUT_FIELDS if field != "classification"]
     endpoint, payload = request_builder(model, examples[0]["source"], prompt_format, args.max_tokens)
-    print(f"API endpoint: {base_url}{endpoint}", flush=True)
+    print(f"API endpoint: {api_url(base_url, endpoint)}", flush=True)
     state = request_state(args.input, model, prompt_format, variant, endpoint, payload, template_path=getattr(args, "gemma_template", None), generation_settings=profile)
     retry_completed = getattr(args, "retry_completed", False)
     with output_lock(output):
@@ -296,7 +297,7 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
             try:
                 # Each sentence is an independent request. References are never sent.
                 endpoint, payload = request_builder(model, example["source"], prompt_format, args.max_tokens)
-                response = request_with_retries(request_json, f"{base_url}{endpoint}", payload, args.timeout,
+                response = request_with_retries(request_json, api_url(base_url, endpoint), payload, args.timeout,
                                                getattr(args, "retry_policy", NO_RETRIES), journal=attempts_path(output), identifier=example["id"])
                 choice = response["choices"][0]
                 # Preserve response diagnostics even when no final translation was produced.
@@ -304,7 +305,7 @@ def run_translations(args, model, prompt_format, request_builder, variant=None):
                 row["finish_reason"] = choice.get("finish_reason") or ""
                 content = choice["text"] if prompt_format == "completion" else choice["message"]["content"]
                 if not isinstance(content, str) or not content.strip():
-                    detail = f"LM Studio returned an empty translation (finish_reason={row['finish_reason']!r})."
+                    detail = f"API returned an empty translation (finish_reason={row['finish_reason']!r})."
                     if row["finish_reason"] == "length":
                         detail += f" Output token limit reached (max_tokens={args.max_tokens})."
                     if prompt_format == "chat" and choice["message"].get("reasoning_content"):

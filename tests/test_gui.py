@@ -209,7 +209,7 @@ class WorkflowDefaultTests(unittest.TestCase):
         defaults = workflow_defaults("Run benchmark")
         self.assertEqual(defaults["--timeout"], 300)
         self.assertEqual(defaults["--max-tokens"], 512)
-        self.assertEqual(defaults["--generation-settings"], literal_default("src/model_settings.py", "DEFAULT_GENERATION_SETTINGS"))
+        self.assertEqual(defaults["--generation-settings"], literal_default("src/model_settings.py", "OPENAI_GENERATION_SETTINGS"))
         self.assertEqual(workflow_arguments("Run benchmark"), ["run_benchmark.py"])
         self.assertIsInstance(defaults["--model"], DefaultHint)
 
@@ -217,7 +217,7 @@ class WorkflowDefaultTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / "experiment.json"
-            data = {"models": [{"model": "a", "max_tokens": 640}, {"model": "b", "max_tokens": 256}],
+            data = {"provider": "lmstudio", "models": [{"model": "a", "max_tokens": 640}, {"model": "b", "max_tokens": 256}],
                     "datasets": ["test data.csv"], "instructions": ["strict_json"],
                     "load_settings": {"context_length": 4096}, "benchmark": {"timeout": 77, "offline": True}}
             config.write_text(json.dumps(data), encoding="utf-8")

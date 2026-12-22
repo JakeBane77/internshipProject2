@@ -17,7 +17,7 @@ STATISTIC_DEFINITIONS = {
     "run_number": ("Run", "Execution order of this instruction test. Repeated instructions are separate numbered runs."),
     "instruction_variant": ("Instruction", "The instruction preset used to build the model's translation prompt."),
     "status": ("Status", "Execution status. Completed means the test and scoring finished; it does not mean every translation is correct."),
-    "model": ("Model", "The LM Studio model selected for the workflow. Per-segment records also retain the model ID returned by the server."),
+    "model": ("Model", "The server model selected for the workflow. Per-segment records also retain the model ID returned by the server."),
     "total_segments": ("Total segments", "Number of input IDs expected in this run, or in the displayed category."),
     "result_rows": ("Result rows", "Number of input IDs with a saved translation response, including responses recorded as errors."),
     "successful_segments": ("Success", "Complete, nonempty translations without a recorded request error, shown as successful / expected inputs. This is completion, not a quality grade."),

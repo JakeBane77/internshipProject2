@@ -29,6 +29,10 @@ def native_model(model="model", context=2048):
 
 
 class MetadataTests(unittest.TestCase):
+    def setUp(self):
+        from src.api_connection import api_connection
+        self.enterContext(api_connection("lmstudio"))
+
     def test_native_model_and_loaded_configuration_are_selected_by_exact_instance(self):
         record = native_model("model", 4096)
         record["loaded_instances"].append({"id": "second-instance", "config": {"context_length": 8192}})
@@ -182,7 +186,7 @@ class ModelSettingsTranslationTests(fixtures.TranslationResumeFixture):
             with patch.object(score_translations, "load_evaluator", return_value=(Evaluator(), "cpu", "fake.ckpt")):
                 return score_translations.main(command[3:]), .5
         with patch.object(model_settings, "_get_json", return_value={"models": [native_model()]}), patch.object(run_benchmark, "run_command", side_effect=worker):
-            self.assertEqual(run_benchmark.main(["--input", str(self.source), "--model", "model", "--instructions", "strict_json", "final_check", "--output-dir", str(self.root)]), 0)
+            self.assertEqual(run_benchmark.main(["--provider", "lmstudio", "--input", str(self.source), "--model", "model", "--instructions", "strict_json", "final_check", "--output-dir", str(self.root)]), 0)
         report_path = next(self.root.glob("tester_*/report.json"))
         report = json.loads(report_path.read_text(encoding="utf-8"))
         for run in report["runs"]:
@@ -240,7 +244,7 @@ class MetadataHttpTests(unittest.TestCase):
             thread.start()
             try:
                 with redirect_stdout(io.StringIO()):
-                    self.assertEqual(translate.main(["--input", str(source), "--output", str(output), "--model", "model", "--base-url", f"http://127.0.0.1:{server.server_port}"]), 0)
+                    self.assertEqual(translate.main(["--provider", "lmstudio", "--input", str(source), "--output", str(output), "--model", "model", "--base-url", f"http://127.0.0.1:{server.server_port}"]), 0)
             finally:
                 server.shutdown(); server.server_close(); thread.join(timeout=3)
             self.assertEqual(events, [("GET", "/api/v1/models"), ("POST", "/v1/chat/completions")])

@@ -9,7 +9,10 @@ from pathlib import Path
 from time import perf_counter
 from src.translation_resume import completed, file_hash, read_checkpoint, request_state, state_path
 from src.model_settings import settings_path
-from src.model_settings import DEFAULT_GENERATION_SETTINGS, configured_request_builder, generation_settings
+from src.model_settings import configured_request_builder, generation_settings
+from src.model_settings import default_generation_settings, effective_token_limit
+from src.api_connection import (add_connection_arguments, api_connection, connection_from_cli,
+                                current_connection, validate_base_url)
 from src.api_retries import DEFAULT_RETRY_POLICY, NO_RETRIES, retry_policy
 
 import prompts
@@ -122,6 +125,8 @@ def _run_translation_stage(report, folder, inputs, *, base_url, timeout, resume=
         if report.get("prompt_catalog"):
             command.extend(["--prompts-file", str(workflow_scorer.workflow_path(folder, report["prompt_catalog"]))])
         command.extend(["--generation-settings", json.dumps(report.get("generation_settings") or {})])
+        connection = current_connection()
+        command.extend(["--provider", connection.provider, "--api-key-env", connection.api_key_env])
         command.extend(["--retry-policy", json.dumps(report.get("retry_policy") or NO_RETRIES)])
         if state.get("template_path"):
             command.extend(["--gemma-template", state["template_path"]])
@@ -178,7 +183,9 @@ def resume_benchmark(path, **options):
     path = Path(path)
     report_path = path if path.name == "report.json" else path / "report.json"
     report = json.loads(report_path.read_text(encoding="utf-8-sig"))
-    with saved_prompt_catalog(report, report_path.parent.resolve()):
+    provider = options.pop("provider", None) or report.get("provider", "lmstudio")
+    key_env = options.pop("api_key_env", None) or report.get("api_key_env", "OPENAI_API_KEY")
+    with api_connection(provider, key_env), saved_prompt_catalog(report, report_path.parent.resolve()):
         return _resume_benchmark(path, **options)
 
 
@@ -202,7 +209,7 @@ def _resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=Fals
     for run in report["runs"]:
         state, fields = translation_context(report, run, inputs, folder)
         read_checkpoint(workflow_scorer.workflow_path(folder, run["translation_csv"]), inputs, state, fields)
-    base_url = base_url or report.get("base_url", "http://127.0.0.1:1234")
+    base_url = validate_base_url(base_url or report.get("base_url", "http://127.0.0.1:1234"))
     timeout = timeout if timeout is not None else report.get("request_timeout_seconds", 300)
     if finite_number(timeout) is None or timeout <= 0:
         raise ValueError("Timeout must be positive")
@@ -212,6 +219,7 @@ def _resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=Fals
     if create_html is not None:
         report["html_enabled"] = create_html
     attempt = {"started_at_utc": datetime.now(timezone.utc).isoformat(), "base_url": base_url,
+               "provider": current_connection().provider, "api_key_env": current_connection().api_key_env,
                "timeout": timeout, "retry_completed": retry_completed, "previous_error": report.pop("error", None),
                "report_backup": backup.relative_to(folder).as_posix()}
     report.setdefault("translation_resumes", []).append(attempt)
@@ -249,21 +257,22 @@ def _resume_benchmark(path, *, base_url=None, timeout=None, retry_completed=Fals
 
 
 def main(argv=None, *, before_scoring=None):
-    with prompts.cli_catalog(argv):
+    with connection_from_cli(argv), prompts.cli_catalog(argv):
         return _main(argv, before_scoring=before_scoring)
 
 
 def _main(argv=None, *, before_scoring=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    add_connection_arguments(parser)
     parser.add_argument("--prompts-file", type=Path, help="JSON prompt library; new workflows save a frozen copy")
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
     parser.add_argument("--instructions", nargs="+", help="Prompt IDs or legacy constants; defaults come from prompts.json (TildeOpen uses its reference template)")
     parser.add_argument("--list-instructions", action="store_true")
-    parser.add_argument("--model", help="LM Studio model ID; defaults to the single loaded model")
+    parser.add_argument("--model", help="Server model ID; specify explicitly when the catalog contains multiple models")
     parser.add_argument("--base-url", default="http://127.0.0.1:1234")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "results")
     parser.add_argument("--max-tokens", type=int)
-    parser.add_argument("--generation-settings", help="JSON object of generation parameters; default: the shared screenshot baseline")
+    parser.add_argument("--generation-settings", help="JSON generation profile; backend defaults when omitted, null values omit parameters")
     parser.add_argument("--retry-policy", help="JSON translation retry policy (default: two bounded retries)")
     parser.add_argument("--translate-only", action="store_true", help="Save translation checkpoints without scoring or final reports")
     parser.add_argument("--timeout", type=float, default=300)
@@ -288,13 +297,16 @@ def _main(argv=None, *, before_scoring=None):
             parser.error("--resume uses the workflow's saved input, model, instructions and evaluation/generation settings; omit new-experiment options")
         explicit = lambda flag: any(value.split("=", 1)[0] == flag for value in supplied)
         return resume_benchmark(args.resume, base_url=args.base_url if explicit("--base-url") else None,
+                                provider=args.provider if explicit("--provider") else None,
+                                api_key_env=args.api_key_env if explicit("--api-key-env") else None,
                                 timeout=args.timeout if explicit("--timeout") else None, retry_completed=args.retry_completed,
                                 offline=True if args.offline else None, create_html=False if args.no_html else None,
                                 before_scoring=before_scoring, translation_only=args.translate_only)
     if args.timeout <= 0 or args.comet_batch_size <= 0 or (args.max_tokens is not None and args.max_tokens <= 0):
         parser.error("Token limits, timeout and batch size must be positive")
     inputs = translation_runner.read_examples(args.input, require_classification=True)
-    profile = generation_settings(args.generation_settings if args.generation_settings is not None else DEFAULT_GENERATION_SETTINGS)
+    args.base_url = validate_base_url(args.base_url)
+    profile = generation_settings(args.generation_settings if args.generation_settings is not None else default_generation_settings())
     retry_settings = retry_policy(args.retry_policy if args.retry_policy is not None else DEFAULT_RETRY_POLICY)
     if any(not row.get("reference", "").strip() for row in inputs):
         parser.error("Every input row needs a Lithuanian reference for COMET scoring")
@@ -314,6 +326,7 @@ def _main(argv=None, *, before_scoring=None):
         else:
             args.max_tokens = 512
 
+    args.max_tokens = effective_token_limit(profile, args.max_tokens)
     started = perf_counter()
     folder = args.output_dir.resolve() / f"tester_{datetime.now():%Y%m%d_%H%M%S_%f}"
     folder.mkdir(parents=True, exist_ok=False)
@@ -334,6 +347,7 @@ def _main(argv=None, *, before_scoring=None):
         "prompt_catalog": "prompts.json", "prompt_catalog_sha256": file_hash(catalog_snapshot),
         "temperature": profile.get("temperature", 0), "seed": profile.get("seed", None if tilde else 42),
         "generation_settings": profile,
+        "provider": args.provider, "api_key_env": args.api_key_env,
         "retry_policy": retry_settings,
         "request_timeout_seconds": args.timeout, "comet_model": args.comet_model,
         "base_url": args.base_url,

@@ -25,7 +25,7 @@ PAGES = {
     "compare": ("Compare models", "Choose saved workflows to compare their quality and request time."),
     "results": ("Results", "Review translations, metrics, and interactive reports in one place."),
     "files": ("Project files", "Browse the underlying files and folders when you need them."),
-    "models": ("Model settings", "Inspect, load, or unload models through LM Studio."),
+    "models": ("Model settings", "Inspect server models; optional LM Studio load/unload controls."),
 }
 RUN_WORKFLOWS = ("Run benchmark", "Run automated benchmark", "Validate experiment (dry run)",
                  "Resume benchmark", "Resume automated benchmark", "Score workflow", "Export HTML", "List instructions")
@@ -122,7 +122,7 @@ class WorkspaceLayout:
         header.columnconfigure(0, weight=1)
         self.breadcrumb = tk.StringVar(value=f"{self.workspace.name}  /  Run benchmark")
         ttk.Label(header, textvariable=self.breadcrumb, style="Card.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(header, text="LM Studio · configured server", style="CardMuted.TLabel").grid(row=0, column=1, padx=16)
+        ttk.Label(header, text="OpenAI-compatible server", style="CardMuted.TLabel").grid(row=0, column=1, padx=16)
         ttk.Button(header, text="Workspace…", command=self.choose_workspace).grid(row=0, column=2)
         self.content = ttk.Frame(self, style="Page.TFrame", padding=(24, 20, 24, 12))
         self.content.grid(row=1, column=1, sticky="nsew")
@@ -226,7 +226,7 @@ class WorkspaceLayout:
         self.run_button = ttk.Button(action_bar, text="Start benchmark", style="Run.TButton", command=self.run_command)
         self.run_button.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         ttk.Label(summary, textvariable=self.status, style="CardMuted.TLabel", wraplength=265).grid(row=10, column=0, sticky="w", pady=(8, 0))
-        self.summary_hint = tk.StringVar(value="Uses your LM Studio server.")
+        self.summary_hint = tk.StringVar(value="Uses your configured inference server.")
         ttk.Label(summary, textvariable=self.summary_hint, wraplength=265, style="CardMuted.TLabel").grid(row=11, column=0, sticky="w", pady=(12, 0))
         def bind_summary_scroll(widget):
             widget.bind("<MouseWheel>", self.summary_scroll.scroll)
@@ -305,7 +305,7 @@ class WorkspaceLayout:
         quick_start.columnconfigure(0, weight=1)
         ttk.Label(quick_start, text="Your first benchmark", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
         steps = (
-            "1. Prepare a model — start the LM Studio server and load a translation model. Model settings provides model controls.",
+            "1. Prepare a model — configure an OpenAI-compatible server URL in advanced options and choose a model. LM Studio also supports native model controls.",
             "2. Configure a run — open Run benchmark, select a dataset and prompt variants, then review the summary and advanced settings.",
             "3. Start and monitor — choose Start benchmark. Run monitor shows live output and lets you interrupt or stop the command.",
             "4. Review and compare — open saved output in Results or Recent runs. Compare models combines saved workflows into a comparison report.",
@@ -342,7 +342,7 @@ class WorkspaceLayout:
              "Dates use local time; comparison source copies can be viewed when originals are unavailable."),
             ("files", "Browse the underlying workspace folders and artifacts. Open a file, filter names, or right-click to copy a path or use a file as workflow input. "
              "Use Working folder to change where commands run and Workspace to switch projects."),
-            ("models", "List models, inspect their settings, or load and unload them through LM Studio. "
+            ("models", "List server models and inspect reported metadata. The lmstudio backend additionally supports loading and unloading. "
              "Click a model field or its dropdown to fetch the server's available models; search the list and choose a model. "
              "Select the relevant workflow and review the server address, model, and available load options before running it."),
         )
@@ -364,7 +364,7 @@ class WorkspaceLayout:
         tips.grid(row=5, column=0, columnspan=2, sticky="ew")
         tips.columnconfigure(0, weight=1)
         ttk.Label(tips, text="Useful details", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(tips, text="Translation and model management use the LM Studio server. Validate experiment checks configuration without inference. "
+        ttk.Label(tips, text="Translation uses your configured OpenAI-compatible server. Native model management is optional for LM Studio. Validate experiment checks configuration without inference. "
                   "The first COMET evaluation may download scoring model files. CSV tables display a bounded preview; its limit is shown when reached.\n\n"
                   "Ctrl+O opens a file · F5 refreshes project files · Ctrl+Enter runs the prepared command. "
                   "Click Translation Benchmark or Help to reopen this guide.", style="CardMuted.TLabel", wraplength=950,
@@ -776,7 +776,7 @@ class WorkspaceLayout:
             saved = "Terminal" if isinstance(saved, DefaultHint) or not saved else basename(saved)
             self.request_count.set("—" if self.validation.get() else "Ready")
             self.request_caption.set(self.controls.form.run_label)
-            self.segment_summary.set("Uses the LM Studio model management API.")
+            self.segment_summary.set("Uses OpenAI-compatible model listing; loaded configuration is not reported." if self._effective_value("--provider") == "openai" else "Uses the LM Studio model management API.")
             self.summary_lines.set(f"Model\n{label}\n\nResponse\n{saved}")
 
     def _schedule_configuration_update(self):

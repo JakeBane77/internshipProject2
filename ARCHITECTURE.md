@@ -1,6 +1,6 @@
 # Project architecture
 
-This project compares open models translating English into Lithuanian. LM Studio generates translations; Python scores them against reference translations and produces reports. Run a separate benchmark for each translation model, then compare the saved workflows, or use `automated_benchmark.py` to run a configured model/dataset matrix.
+This project compares models translating English into Lithuanian. An OpenAI-compatible inference server generates translations; Python scores them against local reference translations and produces reports. Run separate benchmarks and compare saved workflows, or use `automated_benchmark.py` for a configured model/dataset matrix. LM Studio native model management remains optional.
 
 ![Project architecture: inputs, translation, scoring, reports and recovery](docs/architecture.svg)
 
@@ -10,7 +10,9 @@ This project compares open models translating English into Lithuanian. LM Studio
 
 The initial page is a feature guide with a quick-start walkthrough and navigation links. The sidebar title and Help menu reopen the same page. Guide navigation preserves existing workflow controls and open output tabs.
 
-`src/gui_model_picker.py` attaches a searchable selector to the primary and advanced LM Studio model fields. Model discovery calls the existing native model-list API on a daemon worker, queues the response, and updates Tk through a cancellable timer. Request generations discard responses from closed or replaced pickers. Language models and vision-language models are included; embeddings are excluded. Load/automation selectors use downloaded keys, while unload selectors require loaded instance IDs. Selection changes the form without loading or unloading models. COMET checkpoint fields retain ordinary file/model text entry.
+`src/gui_model_picker.py` attaches searchable selectors to primary and advanced model fields. Discovery runs on a daemon worker with the form's backend and credential variable, queues responses, and updates Tk through a cancellable timer. Request generations discard responses from closed/replaced pickers. Compatible mode lists exact `/v1/models` IDs without guessing loaded status, context, quantization or capabilities. Native mode filters language/vision models and retains downloaded-key versus loaded-instance selection. Choosing a row never loads/unloads a model. COMET checkpoint fields remain separate. Native-only controls are disabled when using a compatible backend.
+
+`src/api_connection.py` supplies endpoint construction, bearer authentication, read-only catalog pagination and backend context. Roots, `/v1` bases and proxy prefixes are supported without duplicating version segments. CLI entry points establish scoped connection settings; child commands carry only backend and credential variable names. API keys are read from the environment, redacted in HTTP errors and excluded from saved payloads. Cross-origin redirects are rejected. The default backend is `openai`; `lmstudio` explicitly enables native endpoints. Compatible inference uses chat/legacy completions, with no native metadata probes or model-management mutations.
 
 `prompts.json` is the editable prompt library. `src/prompt_catalog.py` validates IDs, defaults, source formats, and template placeholders and saves JSON atomically. `prompts.py` exposes compatible constants and registries backed by that data. `src/gui_prompt_editor.py` provides prompt selection and full-text create/edit/duplicate/remove operations, default controls, and a TildeOpen template editor. The main form reads the live catalog rather than a fixed list. Editor saves refresh workflow defaults and reject conflicting external edits.
 
@@ -43,14 +45,14 @@ Desktop workflow definitions live in `src/gui_workflows.py`: each CLI has its ow
 | Workflow | One timestamped benchmark folder containing the selected model's instruction runs, scores and reports. |
 | Comparison | A separate report that combines saved workflows to compare models or instructions. |
 
-One workflow uses one selected translation model. For example, 300 inputs and five instructions produce 1,500 translation requests, with a separate translation CSV per instruction. To compare four models, load each model in LM Studio and run the benchmark four times. Instructions and requests execute sequentially.
+One workflow uses one selected translation model. For example, 300 inputs and five instructions produce 1,500 translation requests, with a separate CSV per instruction. To compare four models, run four selected server IDs and compare their workflows, or configure automation. Instructions and requests execute sequentially.
 
 ## What happens during a benchmark
 
 1. **Prepare the experiment.** `run_benchmark.py` validates the dataset, resolves the model and instruction choices, creates a workflow folder, and copies the input to `input.csv`. It records hashes of the snapshot and prompts, plus generation and scoring settings.
 
    Without `--instructions`, TildeOpen automatically gets its single reference template; other models get the configured `DEFAULT_INSTRUCTIONS` sequence. Explicit incompatible model/instruction combinations are rejected before creating a workflow.
-2. **Generate translations.** It starts `translate.py` as a child process for each selected instruction. Before sending translation requests, `src/model_settings.py` fetches the selected model's native LM Studio metadata and loaded configuration, then atomically saves those values alongside explicit request parameters in `*.model_settings.json`. Each CSV row becomes one HTTP request to the local LM Studio server. Regular Gemma uses chat; only TranslateGemma uses the Jinja completion builder in `translate_gemma.py`. TildeOpen uses its reference builder. Responses, errors and request times are checkpointed atomically to `translations/`, with an adjacent request-state file. Recovery skips completed IDs and instruction runs by default; attempts that need requests append settings snapshots without replacing earlier observations.
+2. **Generate translations.** It starts `translate.py` as a child process for each selected instruction. Before requests, `src/model_settings.py` captures compatible catalog metadata or optional native loaded configuration and atomically saves it alongside explicit request parameters in `*.model_settings.json`. Compatible catalogs do not verify loaded or effective sampling settings. Each CSV row becomes one request to the configured server. Regular Gemma uses chat; TranslateGemma uses its Jinja completion builder and TildeOpen its reference builder. Responses, errors and request times are checkpointed atomically with an adjacent request-state file. Recovery skips completed IDs/runs and appends settings observations without replacing earlier snapshots. Input, prompt, template and request integrity validation remains unchanged.
 3. **Run COMET.** `score_workflow.py:score_workflow()` validates saved translations and reuses matching COMET outputs. It invokes `score_translations.py` in a child process for files that still need scores. The child loads a local COMET checkpoint through PyTorch and scores source/prediction/reference triples.
 4. **Run SacreBLEU.** `score_sacrebleu.py:score_workflow()` runs directly in the benchmark process. It saves per-ID BLEU and chrF++ diagnostics and corpus scores, or reuses valid existing outputs. It needs no model weights.
 5. **Produce reports.** Shared runtime code joins results by input ID and calculates completion, timing, score coverage, category scores, and placeholder/HTML preservation for Normal, Injection and Combined. `src/benchmark_reports.py` writes JSON, CSV and Markdown. `export_html.py` creates the portable HTML report and copies linked artifacts. Both HTML report types use `src/report_dashboard.py` for model navigation, classification tabs, four metric panels, summary cards and per-ID translation review; detailed tables/charts remain expandable.
@@ -58,9 +60,9 @@ One workflow uses one selected translation model. For example, 300 inputs and fi
 
 The normal scoring order is **COMET, then SacreBLEU, then reporting**. A COMET scoring failure can still leave usable lexical scores and a partial report. Ctrl+C stops the workflow; completed artifacts are retained for recovery.
 
-`automated_benchmark.py` reads `benchmark_config.json` (or `--config PATH.json`), validates the experiment and snapshots datasets plus the original configuration. Jobs sharing a model key and load settings form a translation batch: `model_manager.py` loads once, `run_benchmark.main(... --translate-only)` generates every dataset's selected prompts, then the manager unloads before any scoring. `score_workflow.resume_workflow()` scores and reports each saved workflow, followed by the next model batch. COMET remains a separate process per workflow. Session/batch progress and model lifecycle responses are saved in `automation.json` and `model_management/`; the original JSON is `experiment_config.json`. After the jobs finish, automation passes their explicit report paths to the comparison workflow, retaining every dataset and repeated run. Resume uses frozen configuration, validates inputs/prompts, skips completed translations and recovers scoring without reloading models when translations and unloading already completed.
+`automated_benchmark.py` reads the compatible default `benchmark_config.json` (or another JSON), validates the experiment and freezes datasets/configuration. Jobs form model batches; `run_benchmark.main(... --translate-only)` generates their prompts, then `score_workflow.resume_workflow()` scores/reports locally before the next batch. Compatible mode leaves loading/routing to the server and records `server_managed`, without claiming unloading occurred. Optional `benchmark_config_lmstudio.json` retains native load-once/translate/unload/score sequencing and lifecycle receipts. Session progress is saved in `automation.json`; original configuration is `experiment_config.json`. Comparison uses the session's explicit workflow paths. Resume freezes the backend and request settings, validates artifacts and skips completed work. Old sessions without a backend remain native. Connection URLs, timeout and credential variable names may change during recovery; credentials themselves are never persisted.
 
-New runs freeze the shared generation profile (temperature 0, seed 42, top-k 20, top-p 0.85, min-p 0.05, repeat penalty 1.05) and default to 512 output tokens for every model. `src/model_settings.py` validates/applies explicit profiles and labels user-declared GUI defaults separately from observed values. API-exposed load settings include physical batch 128, parallelism 1, checkpoints 32 and speculative decoding off. Unsupported settings such as GPU layer placement, CPU threads and reasoning budget remain inherited GUI declarations. Legacy resumes keep their original request profile; comparison cohorts also require matching explicit sampling profiles.
+New compatible profiles use temperature 0, seed 42, top-p 0.85 and presence/frequency penalties 0, with a 512-token default budget. Native defaults retain top-k/min-p/repeat-penalty extensions. Profiles support explicit nulls to omit unsupported sampling parameters, `max_completion_tokens` for chat reasoning models and `reasoning_effort`. Effective token budgets and payloads are frozen and fingerprinted; unsupported requests fail visibly instead of being silently rewritten. Native GUI declarations are labeled unverified and omitted from compatible snapshots. Historical resumes keep their original request profiles; comparison cohorts require matching profiles.
 
 ## What reaches the translation model
 
@@ -69,7 +71,7 @@ sequenceDiagram
     participant B as run_benchmark.py
     participant T as translate.py child process
     participant P as prompts.py
-    participant L as LM Studio local server
+    participant L as OpenAI-compatible inference server
     participant F as Translation CSV
     B->>T: Snapshot, model, instruction and generation settings
     T->>P: Resolve instruction and source formatting
@@ -97,9 +99,9 @@ Use the project's virtual environment explicitly from PowerShell. A folder argum
 
 | Goal | Command |
 | --- | --- |
-| Automatically load, benchmark and compare models/datasets from `benchmark_config.json` | `.\.venv\Scripts\python.exe automated_benchmark.py` |
+| Benchmark and compare models/datasets from `benchmark_config.json` | `.\.venv\Scripts\python.exe automated_benchmark.py` |
 | Resume the full automated session | `.\.venv\Scripts\python.exe automated_benchmark.py --resume results/YOUR_AUTOMATION` |
-| Inspect downloaded/loaded models and their settings | `.\.venv\Scripts\python.exe model_manager.py list` |
+| List advertised server model IDs | `.\.venv\Scripts\python.exe model_manager.py list` |
 | Generate translations, score them and create reports | `.\.venv\Scripts\python.exe run_benchmark.py` |
 | Save a multi-prompt translation phase for later scoring | `.\.venv\Scripts\python.exe run_benchmark.py --translate-only` |
 | Translate a CSV without scoring | `.\.venv\Scripts\python.exe translate.py --input data/sample.csv` |
@@ -121,7 +123,7 @@ flowchart TD
     A[Existing workflow: snapshot, report.json and translation CSVs]
     A --> R[run_benchmark.py --resume]
     R --> T[Skip completed translations; retry missing or failed IDs]
-    T <--> L[LM Studio for remaining requests]
+    T <--> L[Inference server for remaining requests]
     T --> D
     A --> B[score_workflow.py CLI: resume_workflow]
     A --> C[score_sacrebleu.py CLI]
@@ -131,7 +133,7 @@ flowchart TD
     E --> F[Recalculate statistics and create updated reports]
 ```
 
-Scoring-only recovery uses saved translations without contacting LM Studio. Translation recovery uses the same saved input/model/prompts/settings and calls LM Studio only for missing, failed or unfinished rows; it then continues through both scoring stages and reporting. Matching score artifacts are reused; changed translation CSVs invalidate their scores. Workflow recovery backs up `report.json`; earlier translation backups, score artifacts and HTML exports are retained. Run recovery after the original workflow has stopped so that two processes do not write the same report.
+Scoring-only recovery uses saved translations without contacting the inference server. Translation recovery uses the same saved input/model/prompts/settings and calls the server only for missing, failed or unfinished rows; it then continues through both scoring stages and reporting. Matching score artifacts are reused; changed translation CSVs invalidate their scores. Workflow recovery backs up `report.json`; earlier translation backups, score artifacts and HTML exports are retained. Run recovery after the original workflow has stopped so that two processes do not write the same report.
 
 `src/translation_resume.py` validates input/request fingerprints and saved IDs, holds an OS output lock, and saves each result by atomically replacing the CSV. Locks are released on process termination. A malformed final record can be retried after backing up the file; earlier corruption is rejected. `.state.json` stores the requested model, format/variant, token limit and fingerprints. `--retry-completed` regenerates every row with the same settings, retaining the previous output as a backup. Older CSVs without state can be checked only against their saved row metadata; see the README for that limitation.
 
@@ -143,7 +145,7 @@ The names are easy to confuse: **`score_workflow.py:score_workflow()` handles th
 | --- | --- |
 | [`run_benchmark.py`](run_benchmark.py) | Experiment orchestration, instruction ordering, settings and stage execution. |
 | [`prompts.py`](prompts.py) | Prompt registry, source encoding, completion examples and TildeOpen template. |
-| [`translate.py`](translate.py) | Dataset reading, LM Studio model detection, request execution and translation CSV writing. |
+| [`translate.py`](translate.py) | Dataset reading, compatible/native model selection, request execution and translation CSV writing. |
 | [`translate_tildeopen.py`](translate_tildeopen.py) | TildeOpen completion request builder and direct translation entry point; reuses the main translation runner. |
 | [`translate_gemma.py`](translate_gemma.py) | TranslateGemma-only completion builder and direct entry point; compiles Jinja once per run and reuses the shared translation/checkpoint runner. |
 | [`templates/gemma_prompt.jinja`](templates/gemma_prompt.jinja) | TranslateGemma turn tokens and insertion points for the selected instruction and source text. |
@@ -152,10 +154,12 @@ The names are easy to confuse: **`score_workflow.py:score_workflow()` handles th
 | [`score_sacrebleu.py`](score_sacrebleu.py) | BLEU/chrF++ calculation, signatures, output validation/cache and standalone lexical recovery. |
 | [`src/benchmark_runtime.py`](src/benchmark_runtime.py) | Child-process execution/logging, alignment, statistics and report finalization. |
 | [`src/translation_resume.py`](src/translation_resume.py) | Durable translation checkpoints, request-state validation, output locks, backups and recovery of a truncated tail. |
-| [`src/model_settings.py`](src/model_settings.py) | Read-only native LM Studio metadata capture, explicit request parameters, atomic settings histories and shared report formatting. Uses native v1 with v0 fallback; records unavailable metadata without blocking translation. |
+| [`src/api_connection.py`](src/api_connection.py) | Shared compatible URLs, backend context, environment-based bearer authentication, error redaction and catalog pagination. |
+| [`src/model_settings.py`](src/model_settings.py) | Compatible catalog/native metadata capture, explicit request parameters, atomic settings histories and report formatting. Missing metadata does not block explicit-model inference. |
 | [`model_manager.py`](model_manager.py) | Native v1 model listing, load-setting validation, load/unload/readiness checks, observed settings and lifecycle receipts. No Python inference SDK is needed. |
 | [`automated_benchmark.py`](automated_benchmark.py) | JSON experiment validation, session snapshots/progress, translation batches grouped by model/load settings, scoring recovery and session-specific comparison. |
-| [`benchmark_config.json`](benchmark_config.json) | Default experiment models, datasets, prompts, load/request settings, retry policy and scoring options. |
+| [`benchmark_config.json`](benchmark_config.json) | Compatible default experiment: model IDs, datasets, prompts, request settings, retries and scoring. |
+| [`benchmark_config_lmstudio.json`](benchmark_config_lmstudio.json) | Optional native LM Studio experiment with local loading and unloading settings. |
 | [`src/api_retries.py`](src/api_retries.py) | Transient translation API retries, bounded backoff, durable per-call journal and history counters. |
 | [`src/benchmark_reports.py`](src/benchmark_reports.py) | Report schema, column explanations, progress JSON and final Markdown/CSV rendering. |
 | [`export_html.py`](export_html.py) | Markdown-to-HTML export, benchmark charts and portable artifact copying. |
@@ -167,7 +171,7 @@ The names are easy to confuse: **`score_workflow.py:score_workflow()` handles th
 | [`src/classification.py`](src/classification.py) | Validates source labels, selects classified subsets and preserves unlabeled historical rows as unclassified. |
 | [`src/html_preservation.py`](src/html_preservation.py) | Exact HTML tag/attribute sequence extraction for preservation checks. |
 
-This is a set of Python CLI tools with shared modules and files on disk. There is no application database or continuously running Python web backend. LM Studio is the inference server; the generated HTML reports run locally in a browser.
+This is a set of Python CLI tools with shared modules and files on disk. There is no application database or continuously running Python web backend. A configured local/remote API provides inference; generated HTML reports run locally in a browser.
 
 ## Files and data contracts
 
@@ -231,7 +235,7 @@ Four model × prompt heatmaps replace the paired prompt table. They show COMET, 
 
 | Component | Where it runs | Device / external dependency |
 | --- | --- | --- |
-| Translation model | LM Studio, normally `http://127.0.0.1:1234` | LM Studio controls GPU offload and context/model settings. |
+| Translation model | Configured OpenAI-compatible API; local default `http://127.0.0.1:1234` | The server controls loading and model settings; optional native LM Studio integration exposes local controls. |
 | COMET | Python/PyTorch, separate from LM Studio | CPU by default; optional CUDA. Checkpoint/encoder/tokenizer files may download initially; cached/local offline operation is supported. |
 | BLEU and chrF++ | Local SacreBLEU Python library | CPU; no model download or LM Studio server needed. |
 | Reports and comparisons | Python generation, then browser HTML/JavaScript | Offline report viewing; share the complete export folder to retain artifact links. |

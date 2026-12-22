@@ -63,7 +63,7 @@ class NetworkRecoveryTests(unittest.TestCase):
             response = io.BytesIO(json.dumps({
                 "model": "model", "choices": [{"message": {"content": "Aciu"}, "finish_reason": "stop"}],
             }).encode())
-            with patch.object(translation, "urlopen", side_effect=[ConnectionResetError("reset"), response]), redirect_stdout(io.StringIO()):
+            with patch("src.api_connection.urlopen", side_effect=[ConnectionResetError("reset"), response]), redirect_stdout(io.StringIO()):
                 code = translation.run_translations(args, "model", "chat", translation.build_request)
             with output.open(encoding="utf-8-sig", newline="") as stream:
                 rows = list(csv.DictReader(stream))
@@ -74,7 +74,7 @@ class NetworkRecoveryTests(unittest.TestCase):
             self.assertEqual(rows[1]["prediction"], "Aciu")
 
     def test_incomplete_response_is_a_recoverable_request_error(self):
-        with patch.object(translation, "urlopen", side_effect=IncompleteRead(b"partial")):
+        with patch("src.api_connection.urlopen", side_effect=IncompleteRead(b"partial")):
             with self.assertRaises(RuntimeError):
                 translation.request_json("http://localhost:1234")
 

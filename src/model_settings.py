@@ -1,18 +1,28 @@
-"""Capture LM Studio metadata and explicit request settings before translation."""
+"""Capture compatible/native server metadata and explicit request settings before translation."""
 
 import json
 import math
 from datetime import datetime, timezone
 from http.client import HTTPException
-from urllib.request import urlopen
 
 from src.translation_resume import atomic_text
+from src.api_connection import api_url, current_connection, list_openai_models, request_json
 
 
 DEFAULT_GENERATION_SETTINGS = {
     "temperature": 0, "seed": 42, "top_k": 20, "top_p": .85,
     "min_p": .05, "repeat_penalty": 1.05, "presence_penalty": 0, "frequency_penalty": 0,
 }
+OPENAI_GENERATION_SETTINGS = {
+    "temperature": 0, "seed": 42, "top_p": .85,
+    "presence_penalty": 0, "frequency_penalty": 0,
+}
+
+
+def default_generation_settings():
+    return dict(DEFAULT_GENERATION_SETTINGS if current_connection().provider == "lmstudio" else OPENAI_GENERATION_SETTINGS)
+
+
 # These are the user's saved GUI defaults. They are declarations, not API overrides.
 INHERITED_LM_STUDIO_DEFAULTS = {
     "gpu_offload": "all model layers", "cpu_thread_pool_size": 8, "cpu_threads": 8,
@@ -30,12 +40,22 @@ def generation_settings(value):
         value = json.loads(value)
     if not isinstance(value, dict):
         raise ValueError("Generation settings must be a JSON object")
-    unknown = set(value) - set(DEFAULT_GENERATION_SETTINGS)
+    unknown = set(value) - (set(DEFAULT_GENERATION_SETTINGS) | {"max_tokens", "max_completion_tokens", "reasoning_effort"})
     if unknown:
         raise ValueError(f"Unsupported generation settings: {sorted(unknown)}")
+    if "max_tokens" in value and value["max_tokens"] is None and not value.get("max_completion_tokens"):
+        raise ValueError("Omitting max_tokens requires a positive max_completion_tokens budget")
     for key, number in value.items():
+        if number is None:
+            continue
+        if key == "reasoning_effort":
+            if number not in ("none", "minimal", "low", "medium", "high", "xhigh"):
+                raise ValueError("Invalid reasoning_effort")
+            continue
         if type(number) not in (int, float) or not math.isfinite(number):
             raise ValueError(f"{key} must be a finite number")
+        if key in ("max_tokens", "max_completion_tokens") and (type(number) is not int or number <= 0):
+            raise ValueError(f"{key} must be a positive integer")
         if key in ("seed", "top_k") and (type(number) is not int or number < (1 if key == "top_k" else 0)):
             raise ValueError(f"{key} must be a {'positive' if key == 'top_k' else 'nonnegative'} integer")
         if key in ("top_p", "min_p") and not 0 <= number <= 1:
@@ -47,12 +67,22 @@ def generation_settings(value):
     return dict(value)
 
 
+def effective_token_limit(settings, fallback):
+    settings = settings or {}
+    return settings.get("max_completion_tokens") or settings.get("max_tokens") or fallback
+
+
 def configured_request_builder(builder, settings):
     """Keep legacy builders intact; explicit profiles are frozen with new requests."""
     settings = generation_settings(settings) if settings is not None else {}
     def request(*args):
         endpoint, payload = builder(*args)
-        return endpoint, {**payload, **settings}
+        payload = {key: value for key, value in {**payload, **settings}.items() if value is not None}
+        if payload.get("max_completion_tokens") is not None:
+            if endpoint != "/v1/chat/completions":
+                raise ValueError("max_completion_tokens applies only to chat completions")
+            payload.pop("max_tokens", None)
+        return endpoint, payload
     return request
 
 
@@ -70,16 +100,27 @@ def settings_path(output):
 
 
 def _get_json(url, timeout):
-    with urlopen(url, timeout=timeout) as response:
-        return json.load(response)
+    return request_json(url, timeout=timeout)
 
 
 def fetch_metadata(base_url, model, timeout):
-    """Use native v1, falling back to v0 on older servers; never guess a model."""
+    """Query the selected backend's read-only catalog; never guess a model or its settings."""
+    if current_connection().provider == "openai":
+        try:
+            records = list_openai_models(base_url, min(timeout, 5), get_json=_get_json)
+            matches = [record for record in records if record["id"] == model]
+            if len(matches) != 1:
+                raise ValueError(f"Expected one exact catalog match for {model}; found {len(matches)}")
+            return {"status": "partial", "endpoint": "/v1/models", "model": matches[0],
+                    "selected_instance": None, "load_settings": {},
+                    "warnings": ["OpenAI-compatible model listing does not verify loaded configuration or effective sampling settings."]}
+        except (OSError, RuntimeError, HTTPException, ValueError, TypeError) as error:
+            return {"status": "unavailable", "endpoint": "/v1/models", "model": {},
+                    "selected_instance": None, "load_settings": {}, "warnings": [str(error)]}
     warnings = []
     for endpoint, key in (("/api/v1/models", "models"), ("/api/v0/models", "data")):
         try:
-            data = _get_json(base_url.rstrip("/") + endpoint, min(timeout, 5))
+            data = _get_json(api_url(base_url, endpoint), min(timeout, 5))
             models = data.get(key)
             if not isinstance(models, list):
                 raise ValueError(f"Response has no {key} list")
@@ -118,7 +159,7 @@ def fetch_metadata(base_url, model, timeout):
             return {"status": "captured" if config else "partial", "endpoint": endpoint,
                     "model": record, "selected_instance": instance, "load_settings": config, "warnings": warnings,
                     "inherited_defaults": dict(INHERITED_LM_STUDIO_DEFAULTS), "inherited_defaults_note": INHERITED_SETTINGS_NOTE}
-        except (OSError, HTTPException, ValueError, TypeError, AttributeError) as error:
+        except (OSError, RuntimeError, HTTPException, ValueError, TypeError, AttributeError) as error:
             warnings.append(f"{endpoint}: {error}")
     return {"status": "unavailable", "endpoint": None, "model": {}, "selected_instance": None,
             "load_settings": {}, "warnings": warnings}
@@ -141,6 +182,7 @@ def save_snapshot(output, base_url, model, timeout, prompt_format, variant, endp
         "captured_at_utc": datetime.now(timezone.utc).isoformat(), "requested_model": model,
         "base_url": base_url, "prompt_format": prompt_format, "instruction_variant": variant,
         "request_timeout_seconds": timeout,
+        "provider": current_connection().provider, "api_key_env": current_connection().api_key_env,
         "pending_ids": list(pending_ids or []),
         "retry_policy": retry_settings,
         "request": {"endpoint": endpoint, "parameters": {key: value for key, value in payload.items()
@@ -161,6 +203,7 @@ def settings_rows(snapshot):
     model = server.get("model", {})
     instance = server.get("selected_instance") or {}
     rows = [("Capture", "Captured at (UTC)", snapshot.get("captured_at_utc")),
+            ("Capture", "API backend", snapshot.get("provider", "lmstudio")),
             ("Capture", "Metadata status", server.get("status")),
             ("Capture", "Metadata endpoint", server.get("endpoint")),
             ("Capture", "Pending IDs at capture", snapshot.get("pending_ids")),

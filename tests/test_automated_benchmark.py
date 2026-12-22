@@ -80,7 +80,7 @@ class AutomatedBenchmarkTests(fixtures.TranslationResumeFixture):
             return score_translations.main(command[3:]), .5
 
     def start(self, *extra):
-        result = automation.main(["--datasets", str(self.source), "--instructions", "strict_json", "final_check",
+        result = automation.main(["--config", str(automation.ROOT / "benchmark_config_lmstudio.json"), "--datasets", str(self.source), "--instructions", "strict_json", "final_check",
                                   "--output-dir", str(self.root / "results"),
                                   "--no-html", *extra])
         self.folder = next((self.root / "results").glob("automated_*"))
@@ -188,7 +188,7 @@ class AutomatedBenchmarkTests(fixtures.TranslationResumeFixture):
         self.assertFalse((self.root / "dry").exists())
 
     def config_file(self, **overrides):
-        document = json.loads(automation.DEFAULT_CONFIG.read_text(encoding="utf-8"))
+        document = json.loads((automation.ROOT / "benchmark_config_lmstudio.json").read_text(encoding="utf-8"))
         document.update({"datasets": [self.source.name], **overrides})
         path = self.root / "experiment.json"
         path.write_text(json.dumps(document), encoding="utf-8")

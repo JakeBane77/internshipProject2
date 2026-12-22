@@ -6,7 +6,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from src.gui_workflows import PRESETS, WORKFLOW_FORMS, path_values
+from src.gui_workflows import PRESETS, WORKFLOW_FORMS, LOAD_VALUES, LOAD_FLAGS, path_values
 from src.gui_defaults import DefaultHint, default_text, workflow_defaults
 from src.design_system import COLORS, FONT
 from src.gui_model_picker import ModelChooser, picker_mode
@@ -344,6 +344,7 @@ class WorkflowControls(ttk.Notebook):
         if self.tabs():
             self.configure(height=self.page_heights[self.select()])
         self.syncing = False
+        self._refresh_capabilities()
         for page in self.winfo_children():
             canvases = [widget for widget in page.winfo_children() if isinstance(widget, tk.Canvas)]
             if canvases:
@@ -364,7 +365,19 @@ class WorkflowControls(ttk.Notebook):
         default = bool(self.defaults.get(control.option, False))
         widget = self.flag_widgets[control.option]
         widget.configure(style=("Override." if self.flag_overrides[control.option] else "Inherited.") + "TCheckbutton")
-        widget.state(["disabled"] if default and not control.opposite else ["!disabled"])
+        native_only = {item.option for item in LOAD_FLAGS} | {"--keep-other-models"}
+        provider_field = self.value_fields.get("--provider")
+        provider = (provider_field.get() if provider_field else "") or self.defaults.get("--provider", "openai")
+        disabled = (default and not control.opposite) or (provider == "openai" and control.option in native_only)
+        widget.state(["disabled"] if disabled else ["!disabled"])
+
+    def _refresh_capabilities(self):
+        field = self.value_fields.get("--provider")
+        provider = (field.get() if field else "") or self.defaults.get("--provider", "openai")
+        for control in LOAD_VALUES:
+            value = self.value_fields.get(control.option)
+            if value is not None:
+                value.widget.state(["disabled"] if provider == "openai" else ["!disabled"])
 
     def _flag_changed(self, option):
         if self.syncing:
@@ -401,6 +414,7 @@ class WorkflowControls(ttk.Notebook):
             self.defaults = updated
             for control in self.form.flags:
                 self._style_flag(control)
+            self._refresh_capabilities()
         finally:
             self.syncing = False
 
@@ -442,16 +456,24 @@ class WorkflowControls(ttk.Notebook):
         return content
 
     def get(self):
-        return {**{option: picker.get() for option, picker in self.pickers.items()},
-                **{option: field.get() for option, field in self.value_fields.items()},
-                **{option: variable.get() if self.flag_overrides[option] else None
-                   for option, variable in self.flag_variables.items()}}
+        values = {**{option: picker.get() for option, picker in self.pickers.items()},
+                  **{option: field.get() for option, field in self.value_fields.items()},
+                  **{option: variable.get() if self.flag_overrides[option] else None
+                     for option, variable in self.flag_variables.items()}}
+        provider = values.get("--provider") or self.defaults.get("--provider", "openai")
+        if provider == "openai":
+            native_only = {control.option for control in (*LOAD_VALUES, *LOAD_FLAGS)} | {"--keep-other-models"}
+            for option in native_only:
+                values.pop(option, None)
+        return values
 
     def model_server_settings(self):
         values = self.get()
         base_url = values.get("--base-url") or self.defaults.get("--base-url", "http://127.0.0.1:1234")
         timeout = values.get("--timeout") or self.defaults.get("--timeout", 300)
-        return str(base_url).strip().rstrip("/"), timeout
+        provider = values.get("--provider") or self.defaults.get("--provider", "openai")
+        key_env = values.get("--api-key-env") or self.defaults.get("--api-key-env", "OPENAI_API_KEY")
+        return str(base_url).strip().rstrip("/"), timeout, provider, key_env
 
     def edit_json(self, option):
         field = self.value_fields[option]

@@ -31,7 +31,7 @@ def request_state(input_path, model, prompt_format, variant, endpoint, payload, 
                                          ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     state = {"version": 1, "input_sha256": file_hash(input_path), "requested_model": model,
             "prompt_format": prompt_format, "instruction_variant": variant, "request_sha256": signature,
-            "max_tokens": payload.get("max_tokens")}
+            "max_tokens": payload.get("max_tokens", payload.get("max_completion_tokens"))}
     if template_path is not None:
         state["template_path"] = str(Path(template_path).resolve())
     if generation_settings:

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1150" viewBox="0 0 1200 1150" role="img" aria-labelledby="title description">
   <title id="title">English to Lithuanian translation benchmark architecture</title>
-  <desc id="description">A Python benchmark reads a dataset and prompt presets, runs translation through local LM Studio, scores saved translations with COMET then SacreBLEU, and generates reports. Separate recovery commands reuse saved translations. The comparator combines saved workflows into model and prompt reports.</desc>
+  <desc id="description">A Python benchmark reads a dataset and prompt presets, runs translation through an OpenAI-compatible server, scores saved translations with COMET then SacreBLEU, and generates reports. Optional LM Studio integration manages local model loads. Recovery reuses saved translations. The comparator combines workflows into model and prompt reports.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#526780"/></marker>
     <style>
@@ -40,9 +40,9 @@
   <text x="70" y="476" class="body">One request per source. Save predictions, timing and errors.</text>
   <text x="70" y="498" class="body">Regular Gemma: chat. TranslateGemma: Jinja. TildeOpen: reference.</text>
   <rect x="800" y="420" width="350" height="95" class="box service"/>
-  <text x="820" y="450" class="heading">LM Studio local server</text>
-  <text x="820" y="476" class="body">127.0.0.1:1234</text>
-  <text x="820" y="498" class="body">Translation model; GPU settings here</text>
+  <text x="820" y="450" class="heading">OpenAI-compatible server</text>
+  <text x="820" y="476" class="body">Configured API URL + credential variable</text>
+  <text x="820" y="498" class="body">Local or remote translation inference</text>
   <path d="M 700 445 H 794" class="arrow"/>
   <text x="717" y="436" class="small">HTTP</text>
   <path d="M 800 483 H 706" class="arrow"/>

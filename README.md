@@ -1,6 +1,6 @@
 # English to Lithuanian translation
 
-Compare open models using local LM Studio translation, reference-based COMET, SacreBLEU BLEU and chrF++ scoring, and reports of quality, request time, and structural preservation. Run each model manually, or automate model loading, benchmarking and comparison across configured datasets.
+Compare models using OpenAI-compatible inference, reference-based COMET, SacreBLEU BLEU and chrF++ scoring, and reports of quality, request time, and structural preservation. Benchmark and compare configured models/datasets through standard endpoints; optional LM Studio native integration also manages local model loading.
 
 New to the project? Start with the [architecture guide](ARCHITECTURE.md) and its [workflow diagram](docs/architecture.svg) for the execution flow, module responsibilities, saved artifacts and scoring recovery paths.
 
@@ -14,17 +14,51 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-Load one language model in LM Studio and start its local server at `http://127.0.0.1:1234`. Then run:
+Start an OpenAI-compatible server (for example LM Studio at `http://127.0.0.1:1234`). Select its advertised model ID explicitly:
 
 ```powershell
-.\.venv\Scripts\python.exe run_benchmark.py
+.\.venv\Scripts\python.exe run_benchmark.py --model YOUR_MODEL_ID
 ```
 
 The default workflow uses the **45 rows** in `data/sample.csv` and runs five instructions sequentially: `injection_resistant`, `strict_json`, `contrastive`, `lithuanian_guard`, and `final_check`. That makes 225 independent translation requests. The stage order is **translation → COMET → SacreBLEU BLEU/chrF++ → reports**. It creates Markdown, CSV, JSON, and a portable HTML report under a new `results/tester_<timestamp>/` folder. Open the printed `report.html` path in a browser. Lexical scoring still runs if COMET fails. After a stop or crash, use `run_benchmark.py --resume WORKFLOW` to finish translations and scoring; the scoring-only recovery commands below leave translations unchanged.
 
-When the loaded model is **TildeOpen**, omitting `--instructions` automatically selects its single `TILDEOPEN_PROMPT_TEMPLATE` run instead of the five presets. Other models keep the configured `DEFAULT_INSTRUCTIONS` sequence.
+When the selected model is **TildeOpen**, omitting `--instructions` automatically selects its single `TILDEOPEN_PROMPT_TEMPLATE` run instead of the five presets. Other models keep the configured `DEFAULT_INSTRUCTIONS` sequence.
 
-The first COMET run may download checkpoint, encoder, and tokenizer files. Evaluation then runs locally in Python; translation text is not sent to a remote scoring API. Standalone `run_benchmark.py` reuses the selected LM Studio model. The automated workflow below manages model rotation itself.
+The first COMET run may download checkpoint, encoder, and tokenizer files. Evaluation runs locally in Python. Remote inference sends source text and prompts to the configured server; reference translations remain local for scoring. Native LM Studio mode can additionally manage local model rotation.
+
+## OpenAI-compatible servers
+
+New CLI/GUI benchmarks use `--provider openai` by default. Translation uses `POST /v1/chat/completions` (or legacy `POST /v1/completions` for completion runners); discovery and metadata use `GET /v1/models`. Compatible mode makes no native endpoint probes or load/unload requests. See the [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) and [model-list](https://developers.openai.com/api/reference/resources/models/methods/list) contracts.
+
+`--base-url` accepts a server root, a base ending in `/v1`, or a reverse-proxy prefix such as `https://host/proxy/v1`. The client does not duplicate `/v1`. Specify `--model` unless the catalog advertises exactly one entry: the standard list does not identify loaded models or translation capabilities. Explicit model IDs can run even when catalog access is unavailable.
+
+For authenticated servers, set the credential in your process environment before launching the GUI or CLI. The default variable is `OPENAI_API_KEY`; `--api-key-env MY_VARIABLE` selects another variable. Leave it unset for servers without authentication. Enter the **variable name**, rather than a key, in the GUI's advanced **API key environment variable** field. Keys are read for HTTP authorization and excluded from commands, saved configuration, request payloads and reports.
+
+```powershell
+.\.venv\Scripts\python.exe model_manager.py list --base-url https://api.openai.com/v1
+.\.venv\Scripts\python.exe run_benchmark.py --base-url https://api.openai.com/v1 --model YOUR_CHAT_MODEL_ID
+.\.venv\Scripts\python.exe translate.py --base-url http://localhost:8000/v1 --model YOUR_LOCAL_MODEL_ID --input data/sample.csv
+```
+
+Compatible defaults send temperature 0, seed 42, top-p 0.85 and presence/frequency penalties 0, with a 512-token cap. `top_k`, `min_p` and `repeat_penalty` are excluded from compatible defaults; explicitly supplied server extensions are sent as configured. Parameter support differs between servers/models. Unsupported parameters produce a visible API error; the client does not silently change the experiment and retry.
+
+Use the generation-settings JSON editor or `--generation-settings` to omit unsupported sampling parameters with `null`. Reasoning models can use `max_completion_tokens` instead of `max_tokens`; the effective budget is recorded in the workflow and request fingerprint. For example:
+
+```json
+{
+  "temperature": null,
+  "seed": null,
+  "top_p": null,
+  "presence_penalty": null,
+  "frequency_penalty": null,
+  "max_completion_tokens": 2048,
+  "reasoning_effort": "low"
+}
+```
+
+Standalone/benchmark commands use this as their explicit profile. Automation merges shared and per-model profiles over backend defaults, so `null` also removes inherited parameters. The server/model must support the chosen reasoning effort. TildeOpen and TranslateGemma still require legacy completions and their existing raw-prompt templates. Chat models use chat completions. Responses, tools, images and streaming are outside this text translation workflow.
+
+`--provider lmstudio` enables optional native discovery, loaded-instance metadata and load/unload controls. Compatible catalogs show **Available**, with unavailable quantization/context details marked **Not reported**. Catalog presence and requested parameters do not prove runtime enforcement. Compatible reports contain no hardcoded LM Studio GUI declarations.
 
 ## Desktop GUI
 
@@ -41,7 +75,7 @@ The app opens on a feature guide with a quick-start walkthrough and links to eve
 Window size, maximized state, and column widths are restored between launches. Preferences are saved under `%LOCALAPPDATA%/TranslationBenchmark/gui.json` on Windows (the user configuration directory on other platforms). CSV widths are shared between files with the same column schema. Set `TRANSLATION_BENCHMARK_GUI_STATE` to use another preferences file. Search in Recent runs and CSV tables waits 250 ms after typing stops; Recent runs also reuses its history tree until refresh. The Start button remains visible while the run summary scrolls on smaller windows.
 
 - **Run benchmark:** choose a workflow, dataset, and prompt variants. The summary shows a request plan and source classifications; automatic/per-model settings remain inherited. Generation, evaluation, and expert CLI settings are collapsed, as are output and command preview. **Rebuild command** restores the generated command after manual edits. Generation settings and retry policy have JSON editors; **Edit experiment JSON** exposes configuration-only settings. Starting a command opens Run monitor.
-  Click the **Model** field, its dropdown button, or press **Alt+Down** to fetch available language models from the configured LM Studio server. The searchable picker shows names, loaded status, quantization, context limits, and exact IDs. Loaded instances appear first; **Refresh** fetches the list again. Selecting a row fills the field. Automation supports Ctrl/Shift selection of multiple model keys; loading uses model keys and unloading uses loaded instance IDs. Manual entry remains available, and server failures leave the existing value intact. Discovery runs in the background and makes only a model-list request. The COMET checkpoint field remains separate from LM Studio model selection.
+  Click the **Model** field, its dropdown button, or press **Alt+Down** to query the configured server. The searchable picker lists exact advertised IDs in compatible mode; LM Studio mode additionally shows loaded instances, quantization and context limits. Automation supports Ctrl/Shift selection of several models. Advanced options expose **API backend**, **Server / API base URL** and **API key environment variable**. Manual entry remains available, and server failures preserve the existing value. Discovery runs in the background without loading models. The COMET checkpoint field stays separate.
 - **Recent runs:** **Show all** displays automated sessions → comparisons → benchmark runs → translation CSVs, with standalone comparisons and runs alongside them. **Automated**, **Comparisons**, and **Translations** focus on sessions, comparison reports, or unique benchmark translation runs while retaining their children. Entries use readable names, original dataset filenames, saved statuses, and local dates. Search keeps matching items with their ancestors; **Collapse all** closes every branch and remains collapsed after refresh. Selecting a session or comparison opens its report, a run opens its own results, and a translation leaf opens that CSV. **Resume session** and **Resume run** restore the selected session or original workflow. **Compare selected** collects selected visible runs and removes duplicates, including selections of sessions, comparisons, and CSV leaves. Portable source copies remain readable when originals are unavailable; resume is disabled for copies. Discovery refreshes when a command completes and retains expansion, selection, and the category choice without changing saved files.
   **Previous** and **Next** browse 20 top-level items per page; nested children have no count limit. Search and categories apply before pagination and return to page one when changed. Refresh retains the current page when available. Expansion is remembered between pages, and Collapse all also clears expansion remembered for other pages.
 - **Compare models / Model settings:** dedicated pages provide relevant inputs and actions. Comparison accepts multiple workflow folders and report files. Model settings provides listing, inspection, loading, and unloading.
@@ -55,11 +89,11 @@ Defaults are populated in **grey**, using program defaults, the selected experim
 
 For **Compare models**, use **Add workflow folder** repeatedly and/or **Add report JSON files** to select several reports together. The input list retains every selected path, skips duplicates, and supports **Remove selected** and **Clear inputs**. All selected workflows are passed to one comparison command. Keep the grey automatic selection for discovery. Automation and dry-run validation also offer **Add dataset CSVs** to append to the displayed experiment datasets; their experiment JSON remains a single selection. **Clear inputs** restores inherited inputs. Dataset, configuration, and resume controls accept one path where required by their CLI. Each workflow keeps its own inputs, overrides, and extra arguments while the application is open, including when navigating between sections. Custom shell commands use a separate execution path and leave the prepared workflow command intact. Ctrl+Enter in the custom command editor runs that editor's command.
 
-Each command starts a fresh shell in **Working directory**; shell state and `cd` do not persist between runs. This terminal is a process console with piped input/output, so full-screen terminal applications are not supported. Text/source previews read at most 2 MiB per file and CSV tables show up to 1,000 rows and 200 columns, with a notice when limited. The rendered HTML reader loads the complete file, preserving report data and scripts beyond that preview limit. WebView2 stores its browser data under `%LOCALAPPDATA%/TranslationBenchmark/WebView2` unless `WEBVIEW2_USER_DATA_FOLDER` is already set. Terminal history retains the most recent 10,000 lines / approximately 1 million characters; saving the visible log saves that retained text. Existing workflow logs remain available in the file browser. The browser refreshes after commands finish; reload existing file tabs to see changes. Commands need the same dependencies and LM Studio server as their CLI equivalents.
+Each command starts a fresh shell in **Working directory**; shell state and `cd` do not persist between runs. This terminal is a process console with piped input/output, so full-screen terminal applications are not supported. Text/source previews read at most 2 MiB per file and CSV tables show up to 1,000 rows and 200 columns, with a notice when limited. The rendered HTML reader loads the complete file, preserving report data and scripts beyond that preview limit. WebView2 stores its browser data under `%LOCALAPPDATA%/TranslationBenchmark/WebView2` unless `WEBVIEW2_USER_DATA_FOLDER` is already set. Terminal history retains the most recent 10,000 lines / approximately 1 million characters; saving the visible log saves that retained text. Existing workflow logs remain available in the file browser. The browser refreshes after commands finish; reload existing file tabs to see changes. Commands need the same dependencies, server configuration and credential environment as their CLI equivalents.
 
 ## Automated models, datasets and prompts
 
-Start the LM Studio local server. The configured models must already be downloaded; the script loads them automatically:
+The default [benchmark_config.json](benchmark_config.json) uses the **openai** backend. Set its server URL, advertised model IDs and datasets, then run:
 
 ```powershell
 .\.venv\Scripts\python.exe automated_benchmark.py
@@ -67,32 +101,35 @@ Start the LM Studio local server. The configured models must already be download
 
 Edit [benchmark_config.json](benchmark_config.json), or select a separate experiment with `--config PATH.json`. No Python changes are needed:
 
-- `models`: downloaded model keys, as strings or objects with per-model overrides. Defaults are **Qwen3 4B 2507 Q8_0** (`qwen/qwen3-4b-2507`) and **EuroLLM 9B Q5_K_M** (`eurollm-9b-instruct@q5_k_m`).
+- `models`: advertised model IDs, as strings or objects with per-model overrides. The sample uses `qwen/qwen3-4b-2507` and `eurollm-9b-instruct@q5_k_m`; replace these with IDs from your server.
 - `datasets`: input CSV paths, currently `["data/movieTest.csv"]`.
 - `instructions`: prompt aliases/constants, defaulting to the five standard presets. They run sequentially within each model/dataset workflow.
-- `load_settings` and `generation_settings`: shared model-loading and request settings. Generation defaults are temperature **0**, seed **42**, top-k **20**, top-p **0.85**, min-p **0.05**, repeat penalty **1.05**, and presence/frequency penalties **0**.
+- `generation_settings`: shared request settings. Compatible defaults are temperature **0**, seed **42**, top-p **0.85**, and presence/frequency penalties **0**. Null values omit inherited parameters. Native `lmstudio` defaults additionally include top-k **20**, min-p **0.05** and repeat penalty **1.05**.
+- `load_settings`: shared/per-model native LM Studio loading settings; compatible mode records loading as server managed and applies none of these values.
 - `benchmark`: output limit (**512**), timeout, COMET checkpoint/device/batch size, offline scoring and HTML generation. COMET defaults to **CPU**.
 - `retry_policy`: automatic retries for temporary translation API failures; defaults to two retries with bounded exponential backoff. See **Automatic API retries** below.
-- `base_url`, `unload_existing_models` and `continue_on_error`: server address, loading policy and whether to continue after a failed job.
+- `provider`, `base_url`, `api_key_env`, `unload_existing_models` and `continue_on_error`: backend, API base, credential variable name, native loading policy and whether to continue after a failed job. Never store an API key value in this JSON.
 
 JSON dataset paths and local COMET `.ckpt` paths resolve relative to the JSON file. CLI dataset paths resolve relative to the working directory. Settings merge in this order: built-in defaults, shared JSON settings, per-model settings, then available CLI overrides. Unknown configuration keys are rejected; `--dry-run` prints the resolved configuration without contacting the server or creating output.
 
-Each model/dataset combination remains a separate recoverable workflow. Jobs with the same model key and load settings share one load: **load model, translate every selected dataset and prompt, unload model, then score and report each workflow**. The next model loads after those scoring steps. Two models across two datasets therefore require two loads rather than four. COMET still runs per workflow. Cleanup is attempted after errors or Ctrl+C; a failed unload prevents scoring and the next model load.
+Each model/dataset combination remains a separate recoverable workflow. Compatible mode requests each configured ID directly, translates its selected datasets/prompts, then scores and reports locally. It leaves loading, routing and memory management to the server, and never claims to unload a model before scoring. Allow enough memory if inference shares your COMET machine. COMET still runs per workflow.
+
+For native local model rotation, choose [benchmark_config_lmstudio.json](benchmark_config_lmstudio.json), or set `"provider": "lmstudio"` in your own configuration. Models must already be downloaded. Jobs sharing a model and load settings share one load: **load, translate selected datasets/prompts, unload, then score and report each workflow**. Cleanup is attempted after errors or Ctrl+C; failed unloading prevents scoring and the next model load.
 
 The planned translation request count is models times dataset rows times selected prompts; two models on the 45-row `sample.csv` with five prompts produce **450 requests**, plus any retries. After all jobs finish, `compare_models.py` builds a comparison from this session's explicit workflow paths, preserving every dataset and repeated run.
 
-By default, loading unloads existing language-model instances to make room, then loads the selected model with its requested configuration. Embedding models are retained. The final translation model is also unloaded. `--keep-other-models` retains unrelated language models; the selected model is still reloaded to apply its load settings. The installed model keys and requested contexts are checked before the first load.
+In native mode, loading unloads existing language-model instances to make room, then loads the selected model with its requested configuration. Embedding models are retained. The final translation model is also unloaded. `--keep-other-models` retains unrelated language models; the selected model is still reloaded to apply its load settings. Installed model keys and requested contexts are checked before loading. Native-only GUI controls are disabled in compatible mode; explicitly requesting `--context-length` there is an error.
 
 Overrides and a small first-N-row test:
 
 ```powershell
 .\.venv\Scripts\python.exe automated_benchmark.py --config benchmark_config.json --dry-run
 .\.venv\Scripts\python.exe automated_benchmark.py --limit-rows 2 --instructions injection_resistant strict_json --offline
-.\.venv\Scripts\python.exe automated_benchmark.py --models qwen/qwen3-4b-2507 eurollm-9b-instruct@q5_k_m --datasets data/sample.csv data/test_set.csv --instructions final_check --context-length 2048
+.\.venv\Scripts\python.exe automated_benchmark.py --config benchmark_config_lmstudio.json --models qwen/qwen3-4b-2507 eurollm-9b-instruct@q5_k_m --datasets data/sample.csv data/test_set.csv --instructions final_check --context-length 2048
 .\.venv\Scripts\python.exe automated_benchmark.py --resume results/automated_YOUR_SESSION
 ```
 
-`--dry-run` validates local data/prompt configuration and prints it without creating files or contacting LM Studio. `--limit-rows N` uses the first N rows of each dataset. `--offline` requires cached COMET files. Other options include `--max-tokens`, `--comet-model`, `--comet-device`, `--comet-batch-size`, `--timeout`, `--base-url`, `--no-html`, `--fail-fast` and `--output-dir`.
+`--dry-run` validates local data/prompt configuration and prints it without creating files or contacting a server. `--limit-rows N` uses the first N rows of each dataset. `--offline` requires cached COMET files. Other options include `--provider`, `--api-key-env`, `--max-tokens`, `--comet-model`, `--comet-device`, `--comet-batch-size`, `--timeout`, `--base-url`, `--no-html`, `--fail-fast` and `--output-dir`.
 
 Per-model objects may override `load_settings`, `generation_settings`, `instructions` and `max_tokens`. For example, a mixed-model experiment can include:
 
@@ -105,23 +142,23 @@ Per-model objects may override `load_settings`, `generation_settings`, `instruct
 }
 ```
 
-`instructions: null` selects the model's automatic defaults, including TildeOpen's single reference template. Use JSON `null`, `true` and `false`. Load defaults are context **2,048**, evaluation batch **512**, physical batch **128**, parallel predictions **1**, context checkpoints **32**, Flash Attention and KV-cache GPU offload enabled, on-demand loading **auto**, empty reasoning-budget message, and speculative decoding off.
+`instructions: null` selects the model's automatic defaults, including TildeOpen's single reference template. Use JSON `null`, `true` and `false`. Native load defaults are context **2,048**, evaluation batch **512**, physical batch **128**, parallel predictions **1**, context checkpoints **32**, Flash Attention and KV-cache GPU offload enabled, on-demand loading **auto**, empty reasoning-budget message, and speculative decoding off.
 
-Some settings in the supplied LM Studio screenshots are not exposed as load/request overrides by the APIs used here. GPU offload of all model layers, CPU thread pool/prediction threads **8**, unified KV cache, keep-in-memory, mmap, automatic RoPE, reasoning budget **0**, middle context truncation, and disabled cache/argument overrides are recorded as **user-declared saved GUI defaults**. They must be present in each model's saved LM Studio profile; the script does not claim to apply or verify them. In particular, a layer count of **48** belongs to the pictured TranslateGemma model; the declared policy is all layers for each model, rather than setting 48 universally. These declarations are shown separately from observed load settings and explicit request parameters in reports.
+In native mode, settings from the supplied LM Studio screenshots that are not exposed by the API remain **user-declared saved GUI defaults**: GPU layer policy, CPU threads, unified KV cache, keep-in-memory, mmap, RoPE and reasoning budget. They must be configured in each model's saved LM Studio profile; the program does not apply or verify them. Compatible mode does not include these declarations.
 
 Session output is under `results/automated_<timestamp>/`: `experiment_config.json` preserves the original JSON file; `automation.json` records resolved configuration, translation batches, job attempts, API lifecycle events, workflow paths and the final comparison path; `inputs/` contains frozen datasets; `model_management/` contains observed settings/load receipts; and `workflows/NNN/tester_<timestamp>/` contains the normal recoverable benchmark outputs. Its generated `comparison_<timestamp>/` folder is saved directly inside the same session folder, including when a custom `--output-dir` is used. Resuming an older session also writes new comparisons inside that session's folder. Each benchmark JSON records its automation load/unload audit alongside the existing pre-translation settings snapshots.
 
-Resume uses the saved model/dataset/prompt/scoring/retry configuration, ignores the current experiment JSON, and verifies input and prompt hashes. Completed jobs are skipped; incomplete translations reuse their original workflow and finished IDs; scoring-only recovery reuses translations without loading a model. Only `--base-url` and `--timeout` may be overridden with `--resume`. Recovering a job killed before its batch unload checks/releases its selected model before scoring. The session returns 0 when all jobs and comparison complete, 1 for partial/failing work, or 130 for interruption. Normal comparison, scoring-recovery and HTML-export discovery also find these nested automated workflows.
+Resume uses the saved backend/model/dataset/prompt/scoring/retry configuration, ignores the current experiment JSON, and verifies input and prompt hashes. Completed jobs are skipped; incomplete translations reuse their original workflow and finished IDs; scoring-only recovery needs no inference server. `--base-url`, `--timeout` and `--api-key-env` may be overridden with `--resume`; credentials are reread from the environment. Historical sessions without a backend field retain their original LM Studio behavior. In native mode, interrupted loads are cleaned up before scoring. Exit codes remain 0 for completion, 1 for partial/failing work, and 130 for interruption.
 
 ### Model management by itself
 
-`model_manager.py` uses LM Studio's native v1 [load](https://lmstudio.ai/docs/developer/rest/load), [unload](https://lmstudio.ai/docs/developer/rest/unload), and model-list endpoints. No new Python package is required:
+`model_manager.py list` and `settings` use compatible model metadata by default. `--provider lmstudio` enables the native v1 [load](https://lmstudio.ai/docs/developer/rest/load), [unload](https://lmstudio.ai/docs/developer/rest/unload), model-list and loaded-configuration endpoints. No new Python package is required:
 
 ```powershell
 .\.venv\Scripts\python.exe model_manager.py list
-.\.venv\Scripts\python.exe model_manager.py settings qwen/qwen3-4b-2507
-.\.venv\Scripts\python.exe model_manager.py load qwen/qwen3-4b-2507 --context-length 2048 --eval-batch-size 512
-.\.venv\Scripts\python.exe model_manager.py unload qwen/qwen3-4b-2507
+.\.venv\Scripts\python.exe model_manager.py settings qwen/qwen3-4b-2507 --provider lmstudio
+.\.venv\Scripts\python.exe model_manager.py load qwen/qwen3-4b-2507 --provider lmstudio --context-length 2048 --eval-batch-size 512
+.\.venv\Scripts\python.exe model_manager.py unload qwen/qwen3-4b-2507 --provider lmstudio
 ```
 
 Unload takes the exact loaded **instance ID** returned by loading/listing. The manager polls loaded instances to confirm load/unload completion. Supported load settings are `context_length`, `eval_batch_size`, `physical_batch_size`, `parallel`, `context_checkpoints`, `lazy_mode`, `reasoning_budget_message`, `flash_attention`, `offload_kv_cache_to_gpu`, `speculative_draft_mtp`, `speculative_draft_simple`, and `num_experts` for applicable MoE models. These extended fields were verified against the installed LM Studio server; older server versions may reject unsupported fields. CLI options use hyphens; boolean options also support `--no-...`. Add `--output PATH.json` to save a response/settings snapshot. Unknown overrides are rejected.
@@ -141,7 +178,9 @@ Edit `DEFAULT_INPUT` near the top of `run_benchmark.py` and `default_instruction
 | --- | --- |
 | `--input` | Dataset CSV; `data/sample.csv`. |
 | `--instructions NAME ...` | Ordered instruction sequence; defaults to TildeOpen's reference template for TildeOpen, otherwise the five configured presets above. |
-| `--model` | LM Studio model ID; otherwise selects the single loaded language or vision-language model. |
+| `--model` | Advertised server model ID; otherwise selects the single catalog entry (single loaded language model in native mode). |
+| `--provider` | `openai` (default), or optional native `lmstudio` integration. |
+| `--api-key-env` | Credential environment variable name; default `OPENAI_API_KEY`. |
 | `--base-url` | Server root; `http://127.0.0.1:1234`, without `/v1`. |
 | `--max-tokens` | Output token limit; defaults to 512 for every model, including TildeOpen. |
 | `--generation-settings` | JSON object overriding the complete explicit request profile; defaults to the shared sampling settings above. `{}` preserves the legacy builder parameters. |
@@ -157,13 +196,13 @@ Edit `DEFAULT_INPUT` near the top of `run_benchmark.py` and `default_instruction
 | `--retry-policy JSON` | Override the automatic API retry policy for a new workflow. Saved policies are reused on resume. |
 | `--retry-completed` | Regenerate completed translations as well, keeping backups. Default recovery skips them. |
 
-Translation is sequential: one source per request, or 300 requests per instruction on the full dataset. COMET batch size controls scoring only. A longer instruction does not require increasing batch size. LM Studio controls model loading, GPU offload, context length, precision, and quantization.
+Translation is sequential: one source per request, or 300 requests per instruction on the full dataset. COMET batch size controls scoring only. The inference server controls loading, GPU offload, context length, precision and quantization; native LM Studio mode exposes a subset of those controls.
 
 New chat, TranslateGemma and TildeOpen runs use temperature 0, seed 42 and the explicit sampling defaults above, with a 512-token cap. A fixed seed does not guarantee identical outputs across inference runtimes. The profile is frozen into workflow reports and translation state files; resume restores it even if project defaults change. Historical workflows/state files without a sampling profile retain their original builder parameters and token limits, including older TildeOpen runs without a request seed. Before sending requests, the runner saves observed model/load settings and explicit request parameters. See **Model settings capture** below for coverage and limitations.
 
 ### Model settings capture
 
-Each instruction's translation CSV has an adjacent `*.model_settings.json` file. It is saved atomically **before the first translation request**, including for standalone `translate.py`, TranslateGemma and TildeOpen runs. The runner reads [LM Studio's native model metadata API](https://lmstudio.ai/docs/developer/rest/list) at `/api/v1/models`, falling back to `/api/v0/models` for older servers. Only a matching model key, selected variant or loaded instance ID is used; another loaded model's settings are never substituted.
+Each instruction's translation CSV has an adjacent `*.model_settings.json` file, saved atomically **before the first translation request**. Compatible mode reads `/v1/models` and marks loaded configuration unavailable. With `--provider lmstudio`, the runner reads [native model metadata](https://lmstudio.ai/docs/developer/rest/list) at `/api/v1/models`, falling back to `/api/v0/models` for older servers. Only an exact matching ID, key, selected variant or instance is used; another model's settings are never substituted. The backend and credential variable name are recorded alongside request parameters; credential values are excluded.
 
 Snapshots include:
 
@@ -618,7 +657,7 @@ If model detection fails, load exactly one language model or pass its LM Studio 
 | `benchmark_config.json` | Default experiment models, datasets, prompts, settings, retry policy and scoring options. |
 | `src/api_retries.py` | Bounded transient API retries, durable attempt journal and history statistics. |
 | `model_manager.py` | Inspect settings and load/unload downloaded LM Studio models through the native v1 API. |
-| `translate.py` | Translate a dataset through LM Studio. |
+| `translate.py` | Translate a dataset through OpenAI-compatible inference. |
 | `translate_gemma.py` | TranslateGemma-only Jinja completion request builder and direct translation command. |
 | `templates/gemma_prompt.jinja` | TranslateGemma turn layout with instruction and source variables; rendered locally. |
 | `translate_tildeopen.py` | TildeOpen request builder and direct translation command. |
@@ -629,7 +668,7 @@ If model detection fails, load exactly one language model or pass its LM Studio 
 | `compare_models.py` | Compare saved model results and generate cross-model reports. |
 | `prompts.py` | Instruction presets, source formatting, and completion examples. |
 
-Shared process execution, statistics, and report finalization live in `src/benchmark_runtime.py`. Atomic translation checkpoints, locks, request fingerprints and resume validation live in `src/translation_resume.py`. Pre-translation LM Studio metadata and request settings capture lives in `src/model_settings.py`. Report schemas/rendering live in `src/benchmark_reports.py`, classification validation/subset selection in `src/classification.py`, heatmap cohort/shared-set calculations in `src/comparison_heatmaps.py`, and the shared main HTML review layout/browser logic in `src/report_dashboard.py`. Detailed comparison tables/charts live in `src/comparison_report.py`, HTML preservation checks in `src/html_preservation.py`, and CSV structure validation in `src/csv_io.py`.
+Shared process execution, statistics, and report finalization live in `src/benchmark_runtime.py`. Atomic translation checkpoints, locks, request fingerprints and resume validation live in `src/translation_resume.py`. Shared connection/authentication and catalog discovery live in `src/api_connection.py`; pre-translation compatible/native metadata and request settings capture lives in `src/model_settings.py`. Report schemas/rendering live in `src/benchmark_reports.py`, classification validation/subset selection in `src/classification.py`, heatmap cohort/shared-set calculations in `src/comparison_heatmaps.py`, and the shared main HTML review layout/browser logic in `src/report_dashboard.py`. Detailed comparison tables/charts live in `src/comparison_report.py`, HTML preservation checks in `src/html_preservation.py`, and CSV structure validation in `src/csv_io.py`.
 
 Standalone workflows keep the `results/tester_<timestamp>/` format. Automation stores the same workflow format under `results/automated_<timestamp>/workflows/NNN/`; default discovery finds both layouts. Shared discovery lives in `src/benchmark_runtime.py`. Generated experiments and comparisons are ignored under `results/`.
 

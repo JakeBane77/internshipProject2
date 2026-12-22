@@ -24,22 +24,22 @@ RECORDS = [
 class ModelDiscoveryTests(unittest.TestCase):
     def test_native_records_provide_workflow_appropriate_ids_and_exclude_embeddings(self):
         with patch("src.gui_model_picker.ModelManager.list_models", return_value=copy.deepcopy(RECORDS)):
-            rows = available_models("http://localhost:1234", 5)
+            rows = available_models("http://localhost:1234", 5, provider="lmstudio")
             self.assertEqual([row.value for row in rows], ["instance-a", "instance-a-2", "vendor/model-b"])
             self.assertEqual(rows[0].quantization, "Q8_0")
             self.assertEqual(rows[0].context, "4,096")
             self.assertEqual(rows[-1].state, "Not loaded")
-            self.assertEqual([row.value for row in available_models("http://localhost:1234", 5, "load")],
+            self.assertEqual([row.value for row in available_models("http://localhost:1234", 5, "load", provider="lmstudio")],
                              ["vendor/model-a", "vendor/model-b"])
-            self.assertEqual([row.value for row in available_models("http://localhost:1234", 5, "multiple")],
+            self.assertEqual([row.value for row in available_models("http://localhost:1234", 5, "multiple", provider="lmstudio")],
                              ["vendor/model-a", "vendor/model-b"])
-            self.assertEqual([row.value for row in available_models("http://localhost:1234", 5, "unload")],
+            self.assertEqual([row.value for row in available_models("http://localhost:1234", 5, "unload", provider="lmstudio")],
                              ["instance-a", "instance-a-2"])
 
     def test_invalid_server_does_not_make_a_request(self):
         with patch("src.gui_model_picker.ModelManager.list_models") as request:
             with self.assertRaises(ValueError):
-                available_models("file:///local", 5)
+                available_models("file:///local", 5, provider="lmstudio")
             request.assert_not_called()
 
 
@@ -83,7 +83,7 @@ class ModelPickerTests(unittest.TestCase):
             self.assertFalse(app.awaiting_exit)
             app.primary_model.event_generate("<Button-1>")
             self.wait_for(lambda: picker.popup is not None and not picker.loading)
-            fetch.assert_called_once_with("http://localhost:4321", 10, "benchmark")
+            fetch.assert_called_once_with("http://localhost:4321", 10, "benchmark", provider="openai", api_key_env="OPENAI_API_KEY")
             picker.table.selection_set("0")
             picker.apply()
             self.assertEqual(app.controls.variables["--model"].get(), "instance-a")
@@ -124,7 +124,7 @@ class ModelPickerTests(unittest.TestCase):
         with patch("src.gui_model_picker.available_models", return_value=[]):
             picker.refresh()
             self.wait_for(lambda: not picker.loading)
-            self.assertIn("No available language models", picker.status.get())
+            self.assertIn("No available models", picker.status.get())
         self.assertEqual(app.controls.variables["--model"].get(), "manual/model")
 
     def test_closed_picker_ignores_late_response_after_reopening(self):
@@ -132,7 +132,7 @@ class ModelPickerTests(unittest.TestCase):
         started, release = threading.Event(), threading.Event()
         calls = []
 
-        def fetch(*args):
+        def fetch(*args, **kwargs):
             calls.append(args)
             if len(calls) == 1:
                 started.set()

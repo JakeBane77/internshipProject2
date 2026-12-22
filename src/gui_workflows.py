@@ -10,14 +10,14 @@ from dataclasses import dataclass
 PRESETS = {
     "Run benchmark": ("run_benchmark.py", "--input", "Grey values use program defaults; edit a field to override it."),
     "Run automated benchmark": ("automated_benchmark.py", "--config", "Choose an experiment and optionally override its datasets, models, and prompts."),
-    "Validate experiment (dry run)": ("automated_benchmark.py", "--config", "Validate an experiment without contacting LM Studio or writing results."),
+    "Validate experiment (dry run)": ("automated_benchmark.py", "--config", "Validate an experiment without contacting a server or writing results."),
     "Resume benchmark": ("run_benchmark.py", "--resume", "Select a saved workflow folder or report.json to resume."),
     "Resume automated benchmark": ("automated_benchmark.py", "--resume", "Select a session folder or automation.json; saved experiment settings are reused."),
     "Score workflow": ("score_workflow.py", "--workflow", "Select a workflow to score; blank uses the latest workflow."),
     "Compare models": ("compare_models.py", "--input", "Add multiple workflow folders and/or report.json files. Blank discovers workflows."),
     "Export HTML": ("export_html.py", "--input", "Select a report.md; blank exports the latest report."),
-    "List models": ("model_manager.py", None, "List downloaded and loaded models in LM Studio."),
-    "Model settings": ("model_manager.py", None, "Inspect settings for a downloaded model key or loaded instance."),
+    "List models": ("model_manager.py", None, "List the configured server's advertised models; native mode also reports loaded instances."),
+    "Model settings": ("model_manager.py", None, "Inspect reported model metadata; native mode additionally exposes loaded configuration."),
     "Load model": ("model_manager.py", None, "Load a downloaded model with the selected load settings."),
     "Unload model": ("model_manager.py", None, "Unload the exact loaded instance ID returned by List models."),
     "List instructions": ("run_benchmark.py", None, "Show the available translation instruction presets."),
@@ -62,7 +62,10 @@ OUTPUT = PathControl("--output-dir", "Output folder", folder_button="Choose outp
 CONFIG = PathControl("--config", "Experiment", "Choose experiment JSON…", pattern="*.json")
 PROMPT_LIBRARY = PathControl("--prompts-file", "Prompt library", "Choose prompt library JSON…", pattern="*.json")
 WORKFLOW = PathControl("--workflow", "Saved workflow", "Choose report.json…", "Choose workflow folder…", "*.json")
-SERVER = (ValueControl("--base-url", "Server URL"), ValueControl("--timeout", "Request timeout (s)", "positive_number"))
+SERVER = (ValueControl("--provider", "API backend", choices=("openai", "lmstudio")),
+          ValueControl("--base-url", "Server / API base URL"),
+          ValueControl("--api-key-env", "API key environment variable"),
+          ValueControl("--timeout", "Request timeout (s)", "positive_number"))
 SCORING = (ValueControl("--comet-model", "COMET checkpoint"),
            ValueControl("--comet-device", "Scoring device", choices=("cpu", "cuda", "auto")),
            ValueControl("--comet-batch-size", "Scoring batch size", "positive_int"))
@@ -79,7 +82,7 @@ AUTOMATION_FLAGS = (OFFLINE, NO_HTML, FlagControl("--keep-other-models", "Keep o
 JSON_SETTINGS = (ValueControl("--generation-settings", "Generation settings", "json"),
                  ValueControl("--retry-policy", "API retry policy", "json"))
 MANAGER_OUTPUT = PathControl("--output", "Save response", file_button="Save response as JSON…", pattern="*.json")
-MODEL_KEY = ValueControl("model", "Model key / instance ID", required=True)
+MODEL_KEY = ValueControl("model", "Model ID / instance ID", required=True)
 LOAD_VALUES = (
     ValueControl("--context-length", "Context length", "positive_int"),
     ValueControl("--eval-batch-size", "Evaluation batch size", "positive_int"),
@@ -108,7 +111,8 @@ WORKFLOW_FORMS = {
         SERVER, (FlagControl("--translate-only", "Translate only"), OFFLINE, NO_HTML,
                  FlagControl("--retry-completed", "Regenerate completed translations"))),
     "Resume automated benchmark": WorkflowForm("Resume experiment", (
-        PathControl("--resume", "Saved session", "Choose automation.json…", "Choose session folder…", "*.json"),), SERVER),
+        PathControl("--resume", "Saved session", "Choose automation.json…", "Choose session folder…", "*.json"),),
+        tuple(control for control in SERVER if control.option != "--provider")),
     "Score workflow": WorkflowForm("Score workflow", (WORKFLOW,), (
         ValueControl("--model", "COMET checkpoint"),
         ValueControl("--device", "Scoring device", choices=("cpu", "cuda", "auto")),
@@ -174,6 +178,10 @@ def workflow_arguments(name, target="", options=None):
     if name.startswith("Resume ") and not path_values(options.get(primary)):
         raise ValueError("Select the saved workflow or session to resume.")
     arguments = [script]
+    if name in {"Load model", "Unload model"}:
+        provider = options.get("--provider", "lmstudio")
+        if provider == "openai":
+            raise ValueError("OpenAI-compatible endpoints do not support loading or unloading. Choose the lmstudio backend for native management.")
     if name in MANAGER_ACTIONS:
         arguments.append(MANAGER_ACTIONS[name])
     elif name == "List instructions":
@@ -216,6 +224,12 @@ def workflow_arguments(name, target="", options=None):
             continue
         if control.choices and value not in control.choices:
             raise ValueError(f"{control.label}: choose {', '.join(control.choices)}.")
+        if control.option == "--api-key-env":
+            from src.api_connection import validate_key_env
+            validate_key_env(value)
+        if control.option == "--base-url":
+            from src.api_connection import validate_base_url
+            validate_base_url(value)
         if control.kind == "json":
             try:
                 parsed = json.loads(value)
@@ -253,4 +267,6 @@ def workflow_arguments(name, target="", options=None):
             arguments.append(control.option)
         elif control.opposite:
             arguments.append(control.opposite)
+    if name in {"Load model", "Unload model"} and "--provider" not in options:
+        arguments += ["--provider", "lmstudio"]
     return arguments
