@@ -363,6 +363,7 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
             return False
 
     def build_command(self, *, show_error=True):
+        self._sync_endpoint_selector()
         try:
             if self.controls.default_error:
                 raise ValueError(self.controls.default_error)
@@ -370,6 +371,8 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
             if instructions is not None and instructions.empty_override:
                 raise ValueError("Select at least one prompt or reset to automatic defaults.")
             options = self.controls.get()
+            if "--provider" in self.controls.value_fields:
+                options["--provider"] = self._effective_value("--provider")
             if "--prompts-file" in self.controls.pickers:
                 options["--prompts-file"] = str(self.controls.catalog_path())
             command = preset_command(self.preset.get(), options=options)
@@ -565,6 +568,7 @@ class BenchmarkApp(WorkspaceLayout, tk.Tk):
                 messagebox.showerror("Cannot open browser", str(error), parent=self)
 
     def _set_running(self, running):
+        self._sync_endpoint_selector(running=running)
         self.run_button.configure(state="disabled" if running else "normal")
         self.custom_run_button.configure(state="disabled" if running else "normal")
         for button in (self.interrupt_button, self.kill_button, self.send_button):

@@ -82,6 +82,8 @@ The sidebar follows the normal workflow:
 
 Click a model field, its dropdown, or **Alt+Down** to query the configured server. Automation allows Ctrl/Shift selection of several models. Grey values are inherited defaults; editing creates an override. **Reset overrides** restores inherited values. Each workflow keeps its draft while the app is open.
 
+The top-right **Endpoint** toggle selects **OpenAI** compatible endpoints or native **LM Studio** integration for the active workflow and updates its command preview. It mirrors the advanced backend setting and experiment defaults. Saved automated sessions show their frozen endpoint with the toggle locked; it is also disabled during a running command or for workflows without server calls.
+
 Recent runs provides category toggles, search and **Collapse all**, with 20 top-level items per page and no nested-item count limit. CSV tables support search and per-column filters, including numeric comparisons at original precision. **Technical columns**, **Source** and row details expose data hidden or rounded in the default view.
 
 Opening HTML expands the viewer; **Restore layout** restores surrounding controls. Windows rendering requires `tkwebview` and [Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/). Other environments retain text/source previews and external-browser viewing. On Linux, install your distribution's Tkinter package if needed.

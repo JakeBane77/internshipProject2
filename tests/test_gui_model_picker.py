@@ -108,6 +108,21 @@ class ModelPickerTests(unittest.TestCase):
         self.assertIn("--models", app.command.get("1.0", "end"))
         self.assertFalse(app.awaiting_exit)
 
+    def test_endpoint_toggle_closes_old_picker_and_queries_selected_backend(self):
+        app = self.app
+        picker = app.primary_model_picker
+        rows = [AvailableModel("Model A", "model-a", "Available", "Not reported", "Not reported")]
+        with patch("src.gui_model_picker.available_models", return_value=rows) as fetch:
+            picker.open()
+            self.wait_for(lambda: not picker.loading)
+            self.assertEqual(fetch.call_args.kwargs["provider"], "openai")
+            app.endpoint_buttons["lmstudio"].invoke()
+            self.assertIsNone(picker.popup)
+            self.assertIsNone(picker.timer)
+            picker.open()
+            self.wait_for(lambda: not picker.loading)
+            self.assertEqual(fetch.call_args.kwargs["provider"], "lmstudio")
+
     def test_server_failure_and_empty_list_preserve_manual_value(self):
         app = self.app
         app.controls.variables["--model"].set("manual/model")

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import tempfile
 import time
 import tkinter as tk
@@ -77,6 +78,91 @@ class DesktopRegressionTests(unittest.TestCase):
             self.assertEqual(self.errors, [])
         finally:
             self.temporary.cleanup()
+
+    def test_header_endpoint_updates_command_defaults_and_advanced_field(self):
+        app = self.app
+        app.show_page("run")
+        app.geometry("1080x720+0+0")
+        app.update()
+        selector = app.endpoint_selector
+        self.assertTrue(selector.winfo_ismapped())
+        self.assertGreater(selector.winfo_rootx(), app.winfo_rootx() + app.winfo_width() / 2)
+        self.assertLessEqual(selector.winfo_rootx() + selector.winfo_width(), app.winfo_rootx() + app.winfo_width())
+        self.assertLess(selector.winfo_rooty(), app.content.winfo_rooty())
+        self.assertEqual(app.endpoint_provider.get(), "openai")
+        app.endpoint_buttons["lmstudio"].invoke()
+        self.assertEqual(app.controls.variables["--provider"].get(), "lmstudio")
+        arguments = shlex.split(app.command.get("1.0", "end-1c"))
+        self.assertEqual(arguments[arguments.index("--provider") + 1], "lmstudio")
+        self.assertIn("top_k", app.controls.value_fields["--generation-settings"].default)
+        app.controls.variables["--provider"].set("openai")
+        self.assertEqual(app.endpoint_provider.get(), "openai")
+        self.assertNotIn("top_k", app.controls.value_fields["--generation-settings"].default)
+        arguments = shlex.split(app.command.get("1.0", "end-1c"))
+        self.assertEqual(arguments[arguments.index("--provider") + 1], "openai")
+        app.show_page("models")
+        app.preset.set("Load model")
+        app._preset_changed()
+        app.controls.variables["model"].set("vendor/model")
+        self.assertEqual(app.endpoint_provider.get(), "lmstudio")
+        arguments = shlex.split(app.command.get("1.0", "end-1c"))
+        self.assertEqual(arguments[arguments.index("--provider") + 1], "lmstudio")
+        app.endpoint_buttons["openai"].invoke()
+        self.assertIn("do not support loading", app.validation.get())
+        self.assertEqual(app.command.get("1.0", "end-1c"), "")
+
+    def test_header_endpoint_follows_config_drafts_and_locks_saved_automation(self):
+        app = self.app
+        dataset = self.root / "input.csv"
+        dataset.write_text("id,classification,category,source,reference\n001,normal,ui,Hello,Labas\n", encoding="utf-8")
+        config = self.root / "native.json"
+        document = {"provider": "lmstudio", "models": ["model"], "datasets": [dataset.name]}
+        config.write_text(json.dumps(document), encoding="utf-8")
+        app.show_page("run")
+        app.preset.set("Run automated benchmark")
+        app._preset_changed()
+        app.controls.pickers["--config"].add([str(config)])
+        self.assertEqual(app.endpoint_provider.get(), "lmstudio")
+        self.assertTrue(app.controls.value_fields["--provider"].inherited)
+        app.endpoint_buttons["openai"].invoke()
+        self.assertEqual(app.endpoint_provider.get(), "openai")
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8")), document)
+        app.show_page("models")
+        app.show_page("run")
+        self.assertEqual(app.preset.get(), "Run automated benchmark")
+        self.assertEqual(app.endpoint_provider.get(), "openai")
+        app.preset.set("Score workflow")
+        app._preset_changed()
+        self.assertEqual(app.endpoint_provider.get(), "")
+        self.assertTrue(all("disabled" in button.state() for button in app.endpoint_buttons.values()))
+        session = self.root / "session"
+        session.mkdir()
+        manifest = {"configuration": {"provider": "lmstudio", "base_url": "http://localhost:1234", "benchmark": {"timeout": 300}}}
+        (session / "automation.json").write_text(json.dumps(manifest), encoding="utf-8")
+        app.preset.set("Resume automated benchmark")
+        app._preset_changed()
+        app.controls.add_primary([str(session)])
+        self.assertEqual(app.endpoint_provider.get(), "lmstudio")
+        self.assertEqual(app.endpoint_label.cget("text"), "Saved endpoint")
+        self.assertTrue(all("disabled" in button.state() for button in app.endpoint_buttons.values()))
+        app.endpoint_provider.set("openai")
+        app._endpoint_changed()
+        self.assertEqual(app.endpoint_provider.get(), "lmstudio")
+        self.assertNotIn("--provider", shlex.split(app.command.get("1.0", "end-1c")))
+        self.assertEqual(json.loads((session / "automation.json").read_text(encoding="utf-8")), manifest)
+
+    def test_header_endpoint_is_locked_while_a_command_runs(self):
+        app = self.app
+        original = app.command.get("1.0", "end-1c")
+        app.awaiting_exit = True
+        app._set_running(True)
+        self.assertTrue(all("disabled" in button.state() for button in app.endpoint_buttons.values()))
+        app.endpoint_buttons["lmstudio"].invoke()
+        self.assertEqual(app.endpoint_provider.get(), "openai")
+        self.assertEqual(app.command.get("1.0", "end-1c"), original)
+        app.awaiting_exit = False
+        app._set_running(False)
+        self.assertTrue(all("disabled" not in button.state() for button in app.endpoint_buttons.values()))
 
     def test_custom_commands_do_not_replace_workflow_commands_or_drafts(self):
         app = self.app

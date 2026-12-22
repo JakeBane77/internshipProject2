@@ -121,9 +121,20 @@ class WorkspaceLayout:
         header.grid(row=0, column=1, sticky="ew")
         header.columnconfigure(0, weight=1)
         self.breadcrumb = tk.StringVar(value=f"{self.workspace.name}  /  Run benchmark")
-        ttk.Label(header, textvariable=self.breadcrumb, style="Card.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(header, text="OpenAI-compatible server", style="CardMuted.TLabel").grid(row=0, column=1, padx=16)
-        ttk.Button(header, text="Workspace…", command=self.choose_workspace).grid(row=0, column=2)
+        ttk.Label(header, textvariable=self.breadcrumb, style="Card.TLabel", width=1).grid(row=0, column=0, sticky="ew")
+        ttk.Button(header, text="Workspace…", command=self.choose_workspace).grid(row=0, column=1, padx=(12, 16))
+        self.endpoint_selector = ttk.Frame(header, style="CardBody.TFrame")
+        self.endpoint_selector.grid(row=0, column=2, sticky="e")
+        self.endpoint_label = ttk.Label(self.endpoint_selector, text="Endpoint", style="CardMuted.TLabel")
+        self.endpoint_label.pack(side="left", padx=(0, 8))
+        self.endpoint_provider = tk.StringVar(value="openai")
+        self.endpoint_buttons = {}
+        for value, label in (("openai", "OpenAI"), ("lmstudio", "LM Studio")):
+            button = ttk.Radiobutton(self.endpoint_selector, text=label, value=value,
+                                     variable=self.endpoint_provider, command=self._endpoint_changed,
+                                     style="History.TRadiobutton")
+            button.pack(side="left", padx=(0, 4))
+            self.endpoint_buttons[value] = button
         self.content = ttk.Frame(self, style="Page.TFrame", padding=(24, 20, 24, 12))
         self.content.grid(row=1, column=1, sticky="nsew")
         self.content.columnconfigure(0, weight=1)
@@ -305,7 +316,7 @@ class WorkspaceLayout:
         quick_start.columnconfigure(0, weight=1)
         ttk.Label(quick_start, text="Your first benchmark", style="CardTitle.TLabel").grid(row=0, column=0, sticky="w")
         steps = (
-            "1. Prepare a model — configure an OpenAI-compatible server URL in advanced options and choose a model. LM Studio also supports native model controls.",
+            "1. Prepare a model — choose OpenAI or LM Studio with the top-right Endpoint toggle, configure the server URL in advanced options, and choose a model.",
             "2. Configure a run — open Run benchmark, select a dataset and prompt variants, then review the summary and advanced settings.",
             "3. Start and monitor — choose Start benchmark. Run monitor shows live output and lets you interrupt or stop the command.",
             "4. Review and compare — open saved output in Results or Recent runs. Compare models combines saved workflows into a comparison report.",
@@ -686,6 +697,38 @@ class WorkspaceLayout:
     def _effective_value(self, option):
         value = self.controls.get().get(option)
         return value if value not in (None, "", []) else self.controls.defaults.get(option)
+
+    def _sync_endpoint_selector(self, *, running=None):
+        controls = self.controls
+        field = controls.value_fields.get("--provider") if controls is not None else None
+        frozen = controls is not None and controls.name == "Resume automated benchmark"
+        provider = ((field.get() or controls.defaults.get("--provider", "openai")) if field is not None
+                    else controls.defaults.get("--provider") if frozen else None)
+        context = (controls, provider)
+        previous = getattr(self, "_endpoint_context", (None, None))
+        if context != previous:
+            # A picker result belongs to the backend it queried, even if it arrives later.
+            pickers = {getattr(self, "primary_model_picker", None)}
+            for owner in {previous[0], controls} - {None}:
+                pickers.update(getattr(value, "model_chooser", None) for value in owner.value_fields.values())
+            for picker in pickers - {None}:
+                if picker.popup is not None:
+                    picker.close()
+            self._endpoint_context = context
+        self.endpoint_provider.set(provider if provider in self.endpoint_buttons else "")
+        self.endpoint_label.configure(text="Saved endpoint" if frozen else "Endpoint")
+        busy = self.awaiting_exit if running is None else running
+        enabled = field is not None and not busy
+        for button in self.endpoint_buttons.values():
+            button.state(["!disabled"] if enabled else ["disabled"])
+
+    def _endpoint_changed(self):
+        field = self.controls.value_fields.get("--provider") if self.controls is not None else None
+        provider = self.endpoint_provider.get()
+        if field is None or self.awaiting_exit or provider not in self.endpoint_buttons:
+            self._sync_endpoint_selector()
+            return
+        field.variable.set(provider)
 
     def _update_configuration(self):
         if self.summary_timer:
