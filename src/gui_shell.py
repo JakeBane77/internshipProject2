@@ -651,10 +651,14 @@ class WorkspaceLayout:
         controls = {draft["controls"] for draft in self.workflow_drafts.values()}
         if self.controls is not None:
             controls.add(self.controls)
-        known = {*prompts.INSTRUCTION_PRESETS, "TILDEOPEN_PROMPT_TEMPLATE"}
         for control in controls:
             field = control.value_fields.get("--instructions")
             if field is not None and not field.inherited:
+                from src.prompt_catalog import load_catalog
+                try:
+                    known = {*load_catalog(control.catalog_path())["presets"], "TILDEOPEN_PROMPT_TEMPLATE"}
+                except (OSError, ValueError):
+                    continue
                 selected = control.instruction_selection()
                 valid = [alias for alias in selected if alias in known]
                 if valid != selected:

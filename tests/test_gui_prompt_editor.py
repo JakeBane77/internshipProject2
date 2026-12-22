@@ -110,6 +110,33 @@ class PromptEditorTests(unittest.TestCase):
         self.assertIn("changed outside", editor.error.get())
         self.assertEqual(load_catalog(self.catalog)["presets"]["professional"]["description"], "External edit")
 
+    def test_selected_json_library_drives_gui_defaults_and_cli_arguments(self):
+        self.editor.destroy()
+        alternate = deepcopy(prompts.CATALOG)
+        alternate["presets"]["alternate"] = {"title": "Alternate prompt", "text": "A different translation instruction.",
+                                               "source_format": "raw", "description": "Another library"}
+        alternate["default_instructions"] = ["alternate"]
+        path = self.root / "alternate.json"
+        save_catalog(path, alternate)
+        picker = self.app.controls.pickers["--prompts-file"]
+        picker.add([str(path)])
+        self.assertIn("alternate", self.app.prompt_variables)
+        self.assertEqual(self.app.controls.instruction_selection(), ["alternate"])
+        self.assertIn(str(path), self.app.command.get("1.0", "end"))
+        self.app.show_page("compare")
+        self.app.show_page("run")
+        self.assertEqual(self.app.controls.catalog_path(), path)
+        self.assertEqual(self.app.controls.instruction_selection(), ["alternate"])
+        editor = self.app.controls.choose_prompts()
+        self.assertEqual(editor.path, path)
+        editor.destroy()
+        self.app.controls.pickers["--prompts-file"].add([str(self.root / "missing.json")])
+        self.assertTrue(self.app.validation.get())
+        self.app._update_configuration()
+        self.app.controls.pickers["--prompts-file"].clear()
+        self.assertEqual(self.app.controls.catalog_path(), self.catalog)
+        self.assertEqual(self.app.validation.get(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

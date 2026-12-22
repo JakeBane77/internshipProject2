@@ -25,7 +25,7 @@ class PromptEditor(tk.Toplevel):
         self.dirty = False
         self.template_dirty = False
         self.title("Prompt library")
-        self.geometry("1100x790")
+        self.geometry("1100x860")
         self.minsize(850, 620)
         self.transient(controls.winfo_toplevel())
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -54,7 +54,7 @@ class PromptEditor(tk.Toplevel):
         self.query.trace_add("write", self.search.trigger)
         self.tree = ttk.Treeview(left, columns=("use", "title"), show="headings", selectmode="browse", height=12)
         self.tree.heading("use", text="Run")
-        self.tree.column("use", width=48, stretch=False, anchor="center")
+        self.tree.column("use", width=64, stretch=False, anchor="center")
         self.tree.heading("title", text="Prompt")
         self.tree.column("title", width=210, minwidth=150)
         self.tree.grid(row=2, column=0, sticky="nsew")
@@ -219,12 +219,18 @@ class PromptEditor(tk.Toplevel):
         self.text.edit_modified(False)
         self.loading = self.dirty = False
         self.error.set("")
+        if self.tree.exists(alias):
+            self.tree.selection_set(alias)
+            self.tree.focus(alias)
+            self.tree.see(alias)
 
     def new_prompt(self):
         if not self._confirm_draft():
             return
         self.loading = True
         self.editing = None
+        self.tree.selection_remove(self.tree.selection())
+        self.tree.focus("")
         self.alias.set("")
         self.alias_entry.configure(state="normal")
         self.name.set("")

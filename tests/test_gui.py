@@ -490,7 +490,7 @@ class DesktopIntegrationTests(unittest.TestCase):
                 app.preset.set("List instructions")
                 app._preset_changed()
                 app.update()
-                self.assertEqual(app.controls.pickers, {})
+                self.assertEqual(set(app.controls.pickers), {"--prompts-file"})
                 self.assertNotIn("--timeout", app.command.get("1.0", "end"))
                 self.assertEqual(callbacks, [])
             finally:

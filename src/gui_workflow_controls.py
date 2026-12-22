@@ -470,20 +470,23 @@ class WorkflowControls(ttk.Notebook):
         self.pickers[option].add(paths)
 
     def instruction_selection(self):
-        import prompts
+        from src.prompt_catalog import load_catalog
         field = self.value_fields["--instructions"]
         if field.empty_override:
             return []
+        try:
+            document = load_catalog(self.catalog_path())
+        except (OSError, ValueError):
+            return []
         value = field.get() or self.defaults.get("--instructions")
         if isinstance(value, DefaultHint):
-            from src.prompt_catalog import load_catalog
-            value = load_catalog(self.catalog_path())["default_instructions"] if "Automatic by model" in value.text else []
+            value = document["default_instructions"] if "Automatic by model" in value.text else []
         try:
             selected = shlex.split(value) if isinstance(value, str) else list(value or [])
         except ValueError:
             return []
-        return [alias if alias in prompts.INSTRUCTION_PRESETS else next((key for key, preset in prompts.INSTRUCTION_PRESETS.items()
-                if preset.text == getattr(prompts, alias, None)), alias) for alias in selected]
+        constants = {item.get("constant"): alias for alias, item in document["presets"].items() if item.get("constant")}
+        return [constants.get(alias, alias) for alias in selected]
 
     def set_instruction_selection(self, selected):
         field = self.value_fields["--instructions"]
@@ -493,6 +496,8 @@ class WorkflowControls(ttk.Notebook):
     def catalog_path(self):
         picker = self.pickers.get("--prompts-file")
         value = (picker.get() or picker.default) if picker else self.winfo_toplevel().prompt_library_path
+        if isinstance(value, DefaultHint):
+            value = self.winfo_toplevel().prompt_library_path
         path = Path(value).expanduser()
         return (path if path.is_absolute() else Path(self.initial_directory()) / path).resolve()
 
